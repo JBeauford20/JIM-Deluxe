@@ -4043,9 +4043,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # truck stop budget — trucks = ceil(carts / truck_cart_capacity), budget = trucks x
     # max_stops_per_truck — an AVERAGE, so a one-cart AA stop is fine on a truck that also carries
     # multi-cart stops. "minimum" is the per-store rule (min_carts_per_stop). "off": neither.
-    stop_rule = str(S.get("stop_rule", "minimum") or "minimum").strip().lower()
+    stop_rule = str(S.get("stop_rule", "off") or "off").strip().lower()
     if stop_rule not in ("budget", "minimum", "off"):
-        stop_rule = "minimum"
+        stop_rule = "off"
     truck_cap = int(S.get("truck_cart_capacity", 45) or 45)
     max_spt = float(S.get("max_stops_per_truck", 20) or 20)
     _msv = S.get("min_carts_per_stop")

@@ -93,11 +93,11 @@ CATALOG = [
               "store without a routine cart gets a second build from its proven sellers (AA/A/B first); it "
               "ships only with a full cart, every shelf full, and the blended sell-through target met."),
     dict(key="stop_rule", group="Minimum order and carts", label="Routing rule for delivery stops", kind="choice",
-         default="minimum", choices=["budget", "minimum", "off"],
+         default="off", choices=["budget", "minimum", "off"],
          choice_labels={"budget": "Stop budget per region: stops <= trucks x most stops per truck (an average)",
                         "minimum": "Every stop gets at least the minimum carts per stop",
                         "off": "No routing rule (report only)"},
-         help="Routing 11/25: a truck carries about 45 carts and at most 20 stops. Budget (default): per region, "
+         help="Routing 11/25: a truck carries about 45 carts and at most 20 stops. Off (default since 12/01: routing is outside the order writer). Budget: per region, "
               "while stops exceed trucks x the stop cap, the lowest-ranked single-cart stop (D first, lowest "
               "wholesale first) waits a week; the freed stock adds full, selling carts to the stops that stay, "
               "and held stops come back best first when the budget has room. Directed / pre-built-only stops "
