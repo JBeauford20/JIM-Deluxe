@@ -397,6 +397,32 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                    FROM availability_lines al WHERE al.batch_id = %s ORDER BY al.sku_id, al.id""",
                 (batch_id,))
     avail_rows = cur.fetchall()
+    # NO 9CM CERAMIC POTS (Josh 2026-12-01: "there are none of the hard goods left in the
+    # greenhouse, so even though items may say Ceramics it has to be Littles"). With
+    # dual_use_conversion = all, every bare-plant (1M) line on the 9cm Ceramic SKU, whether its
+    # Aster name says "Everyday/Ceramic" or "Ceramic", is planned, packed and exported as 9cm
+    # Littles from here on; each store's 9cm Ceramic demand moves to its Littles line after the
+    # line loop below. Lines that arrive already kitted (3M) stay Ceramic.
+    no_ceramic = {"on": False, "from_sku": None, "to_sku": None, "lines": 0, "units": 0,
+                  "stores": 0, "new_littles_lines": 0, "rate_moved": 0.0}
+    if str(S.get("dual_use_conversion", "all") or "off").lower() == "all":
+        cur.execute("SELECT sku_id, program FROM skus WHERE program IN ('Littles Ceramic', 'Littles')")
+        _pg = defaultdict(list)
+        for r in cur.fetchall():
+            _pg[r["program"]].append(r["sku_id"])
+        if len(_pg["Littles Ceramic"]) == 1 and len(_pg["Littles"]) == 1:
+            _cf, _ct = _pg["Littles Ceramic"][0], _pg["Littles"][0]
+            _mv = [r for r in avail_rows if r["sku_id"] == _cf and (r["code_level"] or "3M") != "3M"]
+            no_ceramic.update(on=True, from_sku=_cf, to_sku=_ct, lines=len(_mv),
+                              units=sum(int(r["units_available"] or 0) for r in _mv))
+            avail_rows = [dict(r, sku_id=_ct) if (r["sku_id"] == _cf and (r["code_level"] or "3M") != "3M")
+                          else r for r in avail_rows]
+            log(f"No 9cm Ceramic pots: {no_ceramic['lines']} Aster line(s), {no_ceramic['units']:,}u moved "
+                f"from {_cf} 9cm Ceramic to {_ct} 9cm Littles")
+        else:
+            decide("validation", "dual_use_conversion = all, but the SKU master does not have exactly one "
+                                 "'Littles Ceramic' and one 'Littles' SKU: 9cm Ceramic was NOT converted",
+                   severity="warning")
     _gf = S.get("availability_grade_first", 3)
     grade_first = int(_gf) if _gf not in (None, "", False) else 0          # 0 = no preference
     line_grade = {str(r["id"]): r["grade"] for r in avail_rows if r["grade"] is not None}
@@ -820,7 +846,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # store. 0 = no limit. Directed shipments and approved scenario floors are not limited here.
     ht_max = int(float(S.get("h2o_terrarium_max_trays", 2) or 0))
     ht_fp_share = float(S.get("h2o_terrarium_fullprice_share", 0.8) or 0.8)
-    acc_max = int(float(S.get("climbitt_accessory_max_boxes", 2) or 0))
+    acc_max = int(float(S.get("climbitt_accessory_max_boxes", 1) or 0))
     # Jason's Week 49 brief: cart completion may refill a product up to the largest earlier
     # restock the store sold through; AA/A/B stores are served first (store priority boost).
     hist_fill = str(S.get("historical_lot_fill", True)).lower() not in ("false", "0", "no")
@@ -1114,7 +1140,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     it_stores = {s for s, _ in it_lines}
     it_low = float(S.get("in_transit_low_factor", 0.5))      # LOW lines (pooled guesses) count at 50%
     cur.execute("""
-        SELECT o.store_id, ol.sku_id,
+        SELECT o.store_id, ol.sku_id, r.shipping_week,
                SUM(COALESCE(ol.approved_qty, ol.draft_qty, ol.recommended_qty)) AS qty
         FROM recommendation_runs r
         JOIN orders o ON o.run_id = r.id
@@ -1122,12 +1148,50 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         WHERE r.status IN ('exported','finalized','approved')
           AND r.shipping_week > %s AND r.shipping_week < %s
           AND NOT (r.shipping_week = ANY(%s::date[]))
-        GROUP BY o.store_id, ol.sku_id
+        GROUP BY o.store_id, ol.sku_id, r.shipping_week
     """, (anchor - timedelta(days=ARRIVAL_OFFSET_DAYS), shipping_week, sorted(it_weeks)))
     # ^ a run counts as inbound only while its arrival (ship week + 2 days) is after the
     #   sales anchor. The old 7-day window double-counted a run that had already arrived
     #   and entered the delivery/on-hand data (audit 2 N2 — understated need).
-    inbound_known = {(r["store_id"], r["sku_id"]): int(r["qty"] or 0) for r in cur.fetchall()}
+    _prior_rows = cur.fetchall()
+    inbound_known = defaultdict(int)
+    for r in _prior_rows:
+        inbound_known[(r["store_id"], r["sku_id"])] += int(r["qty"] or 0)
+    inbound_known = dict(inbound_known)
+    # SHIPMENTS ON THE ROAD THAT THE DELIVERY LEDGER DOES NOT HOLD YET (Jason's Week 50 handoff:
+    # "reconcile the Week 49 dispatch by store and exact SKU before counting it as inbound").
+    # Last week's exported order ships while this one is written, so it is in no delivery row:
+    # without this the due check saw those stores as not served and the demand estimator credited
+    # none of that stock. Each such shipment (loaded in-transit lines dated after the newest
+    # delivery row, else the exported run's quantities) counts once: as the store's last
+    # delivery for the due check and as a receipt for stock at arrival.
+    cur.execute("SELECT MAX(delivery_date) AS mx FROM deliveries")
+    _dl_max = cur.fetchone()["mx"]
+    road = {"deliveries_through": str(_dl_max) if _dl_max else None, "store_skus": 0, "units": 0.0, "stores": 0}
+    _road_st = set()
+
+    def _on_road(st_, sk_, day_, u_):
+        """One shipment the delivery ledger does not hold yet: dispatch date and units."""
+        if u_ <= 0 or day_ is None or (_dl_max and day_ <= _dl_max):
+            return
+        if store_last_del.get(st_) is None or day_ > store_last_del[st_]:
+            store_last_del[st_] = day_
+        if est_in is not None and est_mode in ("recovery", "compare"):
+            est_in.setdefault((st_, sk_), {}).setdefault("_receipts", []).append(
+                ((day_ - anchor).days + est_lag, float(u_)))
+        road["store_skus"] += 1
+        road["units"] += float(u_)
+        _road_st.add(st_)
+
+    for r in _prior_rows:
+        _on_road(r["store_id"], r["sku_id"], r["shipping_week"] + timedelta(days=ARRIVAL_OFFSET_DAYS),
+                 int(r["qty"] or 0))
+    for (_st, _sk), _v in it_lines.items():
+        for (_d, _m, _l) in (_v[3] if len(_v) > 3 else []):
+            _on_road(_st, _sk, _d, _m + _l * it_low)
+    road.update(stores=len(_road_st), units=round(road["units"]))
+    log(f"On the road, not yet in the delivery ledger (through {_dl_max}): {road['units']:,}u at "
+        f"{road['stores']:,} stores counted as last delivery and as stock at arrival")
     manifest_est_stores = set()
     log(f"Inbound after {anchor}: loaded in-transit {sum(v[0] + v[1] for v in it_lines.values()):,.0f}u "
         f"({sum(v[1] for v in it_lines.values()):,.0f}u LOW at {it_low:.0%}) "
@@ -1575,6 +1639,51 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 scn_fx[_a["adj_id"]]["lines"] += 1
                 scn_fx[_a["adj_id"]]["stores"].add(store_id)
         size_line(lines[(store_id, sku_id)])
+    if no_ceramic["on"]:
+        # The store's 9cm Ceramic demand is 9cm demand: it ships as Littles. Rates, stock on hand
+        # and inbound of the two lines add up on the Littles line; the Ceramic line is dropped so
+        # the same demand is not also reported as "no availability".
+        _cf, _ct = no_ceramic["from_sku"], no_ceramic["to_sku"]
+        _risk_rank = {"Critical": 0, "High": 1, "Moderate": 2, "Low": 3, "Unknown": 4}
+        _mst = set()
+        for (st_, sk_) in [k for k in lines if k[1] == _cf]:
+            lf = lines[(st_, sk_)]
+            if lf.get("directed_trays"):
+                continue                               # an approved directed Ceramic line is left alone
+            del lines[(st_, sk_)]
+            lt = lines.get((st_, _ct))
+            _note = f"9cm Ceramic demand {lf['fc']:.1f}u/wk (no ceramic pots: ships as Littles)"
+            if lt is None:
+                _p, _psrc = price(_ct)
+                lt = dict(lf, sku_id=_ct, upt=int((pack.get(_ct) or {}).get("units_per_tray") or 1),
+                          price=_p, price_src=_psrc, plannable=_ct in plannable,
+                          method=f"{lf['method']} · from {_note}")
+                lines[(st_, _ct)] = lt
+                no_ceramic["new_littles_lines"] += 1
+            else:
+                for _k in ("fc", "r2", "r4", "r10", "r13", "onhand", "oh_adj", "inbound", "before_arrival",
+                           "projected", "old_projected", "lost_before_arrival", "sales13", "cohort"):
+                    lt[_k] = float(lt.get(_k) or 0) + float(lf.get(_k) or 0)
+                if lt.get("stock_at_arrival") is not None or lf.get("stock_at_arrival") is not None:
+                    lt["stock_at_arrival"] = float(lt.get("stock_at_arrival") or 0) + float(lf.get("stock_at_arrival") or 0)
+                lt["inbound_later"] = list(lt.get("inbound_later") or []) + list(lf.get("inbound_later") or [])
+                lt["cover_days"] = lt["projected"] / (lt["fc"] / 7.0) if lt["fc"] else 999
+                if _risk_rank.get(lf.get("risk"), 4) < _risk_rank.get(lt.get("risk"), 4):
+                    lt["risk"] = lf["risk"]
+                if lf.get("last_del") and (not lt.get("last_del") or lf["last_del"] > lt["last_del"]):
+                    lt["last_del"] = lf["last_del"]
+                lt["method"] = f"{lt['method']} + {_note}"
+            no_ceramic["rate_moved"] += float(lf["fc"] or 0)
+            _mst.add(st_)
+            size_line(lt)
+        no_ceramic["stores"] = len(_mst)
+        no_ceramic["rate_moved"] = round(no_ceramic["rate_moved"], 1)
+        decide("dual_use_conversion",
+               f"No 9cm Ceramic pots: {no_ceramic['units']:,} plants on {no_ceramic['lines']} Aster line(s) are "
+               f"planned as 9cm Littles ({_ct}) instead of 9cm Ceramic ({_cf}); {no_ceramic['stores']:,} stores' "
+               f"Ceramic demand ({no_ceramic['rate_moved']:,.0f}u/wk) moved to their Littles line "
+               f"({no_ceramic['new_littles_lines']:,} had no Littles line before).",
+               sku_id=_ct, severity="info", units=no_ceramic["units"], from_sku=_cf)
     log(f"Store x SKU lines with velocity: {len(lines):,} (all SKUs, for the objective) · "
         f"plannable: {sum(1 for l in lines.values() if l['plannable']):,} · with need: "
         f"{sum(1 for l in lines.values() if l['trays'] > 0):,}")
@@ -3934,14 +4043,27 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # truck stop budget — trucks = ceil(carts / truck_cart_capacity), budget = trucks x
     # max_stops_per_truck — an AVERAGE, so a one-cart AA stop is fine on a truck that also carries
     # multi-cart stops. "minimum" is the per-store rule (min_carts_per_stop). "off": neither.
-    stop_rule = str(S.get("stop_rule", "budget") or "budget").strip().lower()
+    stop_rule = str(S.get("stop_rule", "minimum") or "minimum").strip().lower()
     if stop_rule not in ("budget", "minimum", "off"):
-        stop_rule = "budget"
+        stop_rule = "minimum"
     truck_cap = int(S.get("truck_cart_capacity", 45) or 45)
     max_spt = float(S.get("max_stops_per_truck", 20) or 20)
     _msv = S.get("min_carts_per_stop")
     min_stop = 2 if _msv is None else int(_msv or 0)
-    stopmin = {"min": min_stop, "enabled": stop_rule == "minimum" and min_stop >= 2, "stores_under": 0, "stores_rebuilt": 0,
+    # Cart minimum by store grade (leadership rule in Jason's Week 50 handoff, 11/27): two full
+    # carts for AA / A / B stops, one for C+ / C / C- / D. A grade missing from the setting uses
+    # min_carts_per_stop. Directed and pre-built carts on the same stop count toward it.
+    _msg = S.get("min_carts_per_stop_by_grade")
+    if _msg is None:
+        _msg = {"AA": 2, "A": 2, "B": 2, "C+": 1, "C": 1, "C-": 1, "D": 1}
+    _msg = {str(g): int(v) for g, v in (_msg or {}).items() if v not in (None, "")}
+
+    def min_stop_of(st_):
+        return _msg.get(store_cadence(st_)[0], min_stop)
+
+    stopmin = {"min": min_stop, "min_by_grade": _msg,
+               "enabled": stop_rule == "minimum" and max(list(_msg.values()) or [min_stop]) >= 2,
+               "stores_under": 0, "stores_rebuilt": 0,
                "stores_held": 0, "units_held": 0, "wholesale_held": 0.0, "units_rebuilt": 0,
                "wholesale_rebuilt": 0.0, "held_by_reason": {}, "held_by_grade": {},
                "held_with_directed_cart": 0, "prebuilt_exceptions": 0, "capacity_exceptions": 0,
@@ -4292,7 +4414,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _sc_stores.sort(key=lambda st_: (-max(x.get("priority", 0) for x in _sc_lines[st_]), st_))
             _sfr = Counter()
             for st_id in _sc_stores:
-                _tgt = SR.routine_target(min_stop if stopmin["enabled"] else 0, _protected_cart_count(st_id))
+                _tgt = SR.routine_target(min_stop_of(st_id) if stopmin["enabled"] else 0, _protected_cart_count(st_id))
                 ok, info = _build_routine_carts(st_id, _tgt, "second_chance")
                 second["stores_tried"] += bool(info.get("tried"))
                 if not ok or not info.get("carts"):
@@ -4322,6 +4444,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             for st_id in sorted(orders):
                 o_ = orders[st_id]
                 n_c = len(o_["carts"])
+                min_stop = min_stop_of(st_id)
                 if n_c == 0 or n_c >= min_stop:
                     continue
                 by = {l["sku_id"]: l for l in o_["lines"]}
@@ -4352,6 +4475,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                       and not (stores.get(st_) or {}).get("capacity_carts")]
             _hr, _hg = Counter(), Counter()
             for st_id in sorted(under + _extra, key=lambda st_: (-_store_prio(st_), st_)):
+                min_stop = min_stop_of(st_id)
                 if st_id not in _under_set:
                     _tgt = SR.routine_target(min_stop, _protected_cart_count(st_id))
                     _n0 = len((orders.get(st_id) or {}).get("carts") or [])
@@ -4404,7 +4528,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             stopmin["wholesale_held"] = round(stopmin["wholesale_held"], 2)
             stopmin["wholesale_rebuilt"] = round(stopmin["wholesale_rebuilt"], 2)
             stopmin["wholesale_added_after_handback"] = round(stopmin["wholesale_added_after_handback"], 2)
-            log(f"Stop minimum ({min_stop} carts): {stopmin['stores_under']:,} stores under · "
+            min_stop = stopmin["min"]
+            log(f"Stop minimum (carts by grade {_msg or min_stop}): {stopmin['stores_under']:,} stores under · "
                 f"{stopmin['stores_rebuilt']:,} rebuilt · {stopmin['stores_added_after_handback']:,} more stores "
                 f"built from the freed stock · {stopmin['stores_held']:,} held "
                 f"({stopmin['units_held']:,}u, ${stopmin['wholesale_held']:,.0f}) · reasons {stopmin['held_by_reason']}")
@@ -4733,7 +4858,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             if budget["enabled"] and not (orders.get(st_id) or {}).get("carts") and not _room(st_id):
                 lost["no_stop_budget_room"] += 1
                 continue
-            _tgt = SR.routine_target(min_stop if stopmin["enabled"] else 0, _protected_cart_count(st_id))
+            _tgt = SR.routine_target(min_stop_of(st_id) if stopmin["enabled"] else 0, _protected_cart_count(st_id))
             ok_, plan_ = _plan_routine_carts(st_id, _tgt)
             if plan_.get("tried") and not ok_:
                 lost["stock_only"] += 1          # free stock was there, but no full selling cart plan
@@ -5815,9 +5940,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         SR.check("routine_shelves_not_full", _phys["routine_shelves_not_full"], 0, "==", "pack team"),
         SR.check("routine_carts_under_min_fill", _under_fill, 0, "==", "cart fill", min_fill=min_cart_fill,
                  prebuilt_companion_exceptions=_under_fill_exc),
+        SR.check("expected_weekly_sales_vs_floor", round(with_rev), round(objective), ">=", "business outcome",
+                 gap=round(objective - with_rev),
+                 note="an order can pass every packing check and still miss the weekly sales floor"),
         SR.check("stops_per_truck", routing["stops_per_truck"], max_spt, "<=", "routing",
+                 informational=stop_rule != "budget",
                  trucks=routing["trucks"], stops=routing["stops"], carts=routing["carts"]),
         SR.check("stops_per_truck_worst_region", _worst_spt, max_spt, "<=", "routing",
+                 informational=stop_rule != "budget",
                  regions_over=[r for r, v in routing["by_region"].items() if not v["pass"]]),
         SR.check("single_cart_stops_not_directed", routing["single_cart_stops"]
                  - routing["single_cart_stops_directed_only"], 0, "==", "routing",
@@ -5869,6 +5999,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "demand_estimator": {**est_stats, "sources": dict(est_stats["sources"])},
         "tray_limits": tl_summary,
         "dual_use_conversion": {k: v for k, v in dual.items() if k != "lines"} | {"lines": len(dual["lines"])},
+        "no_ceramic": no_ceramic,
+        "on_the_road": road,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
         "fill_open_positions": fillpos,

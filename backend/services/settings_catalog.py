@@ -93,7 +93,7 @@ CATALOG = [
               "store without a routine cart gets a second build from its proven sellers (AA/A/B first); it "
               "ships only with a full cart, every shelf full, and the blended sell-through target met."),
     dict(key="stop_rule", group="Minimum order and carts", label="Routing rule for delivery stops", kind="choice",
-         default="budget", choices=["budget", "minimum", "off"],
+         default="minimum", choices=["budget", "minimum", "off"],
          choice_labels={"budget": "Stop budget per region: stops <= trucks x most stops per truck (an average)",
                         "minimum": "Every stop gets at least the minimum carts per stop",
                         "off": "No routing rule (report only)"},
@@ -102,6 +102,14 @@ CATALOG = [
               "wholesale first) waits a week; the freed stock adds full, selling carts to the stops that stay, "
               "and held stops come back best first when the budget has room. Directed / pre-built-only stops "
               "always ship and always count."),
+    dict(key="min_carts_per_stop_by_grade", group="Minimum order and carts",
+         label="Minimum carts per delivery stop, by store grade", kind="grade_int", min=0, max=4, allow_blank=True,
+         default={"AA": 2, "A": 2, "B": 2, "C+": 1, "C": 1, "C-": 1, "D": 1},
+         help="Leadership rule 11/27 (Jason's Week 50 handoff): a stop with routine product needs two full "
+              "carts at AA, A and B stores and one at C+, C, C- and D stores. Directed and pre-built carts on "
+              "the same stop count. A store under its minimum is rebuilt from free stock with full, "
+              "demand-backed carts; if that fails its routine order waits a week and the sales at risk are "
+              "reported. Used when the routing rule is 'minimum'. A blank grade uses the single value below."),
     dict(key="min_carts_per_stop", group="Minimum order and carts",
          label="Minimum carts per delivery stop (routing rule: minimum)", kind="int", default=2, min=0, max=4,
          help="Routing 11/25: a truck carries about 45 carts and at most 20 stops, so one-cart stops make "
@@ -257,13 +265,15 @@ CATALOG = [
          kind="list", default=["1015443116"],
          help="Comma separated HD SKUs. Default: the Climb-itt Plank (Jason's Week 49 brief: zero Plank)."),
     dict(key="climbitt_accessory_max_boxes", group="Sell-through gates",
-         label="Climb-itt accessories: most boxes per product per store", kind="number", default=2, min=0, max=20,
-         help="Wire, clips, stakes, poles and planks. Jason's Week 49 order: at most two boxes per SKU per "
-              "store. 0 = no limit."),
+         label="Climb-itt accessories: most boxes per product per store", kind="number", default=1, min=0, max=20,
+         help="Wire, clips, stakes, poles and planks. Leadership rule 11/27: one box per SKU per store per "
+              "order. A second box needs proven demand and verified display room; display room is not "
+              "recorded anywhere yet, so the default is one. Two is the most ever. 0 = no limit."),
     dict(key="dual_use_conversion", group="Inventory in stores",
          label="Pack dual-use 9cm ceramic plants as Littles when Littles are short", kind="choice",
-         default="auto", choices=["auto", "off"],
-         choice_labels={"auto": "Move whole Everyday/Ceramic plant lines to Littles until both are equally covered",
+         default="all", choices=["all", "auto", "off"],
+         choice_labels={"all": "No ceramic pots on hand: every 9cm Ceramic plant ships as Littles",
+                        "auto": "Move whole Everyday/Ceramic plant lines to Littles until both are equally covered",
                         "off": "Never convert"},
          help="Jason's Week 49 order converted 14,232 dual-use ceramic plants to Littles. Operations confirms "
               "the repack before release (listed in the run's decisions)."),
