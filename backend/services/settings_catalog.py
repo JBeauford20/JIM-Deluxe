@@ -127,6 +127,21 @@ CATALOG = [
     dict(key="test_item_min_comparable_stores", group="Minimum order and carts",
          label="Comparable stores that must sell a product before it is tried", kind="int", default=5, min=1, max=50,
          help="Stores of the same grade and region with sales of the product. Was 10."),
+    dict(key="new_placement_grades", group="Demand and goal", label="Store grades that get new placements",
+         kind="list", default=["AA", "A", "B"],
+         help="Josh 12/01: size on what a store can sell, not only what it has sold. A store of these grades "
+              "gets a starting tray of products it has not carried (Climb-itt accessories, hanging baskets, "
+              "Climb-itt plants, dish gardens ...) when comparable stores sell them and stock is beyond proven "
+              "need. Empty = off."),
+    dict(key="new_placement_max_products", group="Demand and goal", label="Most new placements per store per order",
+         kind="int", default=8, min=0, max=30, help="Highest comparable-store sales first. 0 = off."),
+    dict(key="new_placement_max_trays", group="Demand and goal", label="Trays (or boxes) per new placement",
+         kind="int", default=1, min=1, max=4, help="A product new to a store starts with this many trays at most."),
+    dict(key="new_placement_min_surplus_share", group="Demand and goal",
+         label="Stock that must be beyond proven need before a product is used for new placements", kind="pct",
+         default=0.25, min=0, max=1,
+         help="Share of the product's availability left after every proven seller's need. Keeps scarce "
+              "products with the stores that already sell them."),
     dict(key="min_carts_per_stop", group="Minimum order and carts",
          label="Minimum carts per delivery stop (routing rule: minimum)", kind="int", default=2, min=0, max=4,
          help="Routing 11/25: a truck carries about 45 carts and at most 20 stops, so one-cart stops make "

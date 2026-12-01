@@ -847,6 +847,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     ht_max = int(float(S.get("h2o_terrarium_max_trays", 2) or 0))
     ht_fp_share = float(S.get("h2o_terrarium_fullprice_share", 0.8) or 0.8)
     acc_max = int(float(S.get("climbitt_accessory_max_boxes", 1) or 0))
+    # NEW PLACEMENTS (Josh 12/01: "look at what we think they can sell too, not just what they have
+    # sold"; accessories, hanging baskets, Climb-itt and dish gardens may go to AA / A / B stores
+    # that have not sold them). See the block after the line loop.
+    _pg = S.get("new_placement_grades")
+    pot_grades = {str(g).strip() for g in (["AA", "A", "B"] if _pg is None else (_pg or [])) if str(g).strip()}
+    pot_max = max(1, int(float(S.get("new_placement_max_trays", 1) or 1)))
+    pot_products = max(0, int(float(S.get("new_placement_max_products", 8) or 0)))
+    pot_surplus = float(S.get("new_placement_min_surplus_share", 0.25) or 0)
     # Jason's Week 49 brief: cart completion may refill a product up to the largest earlier
     # restock the store sold through; AA/A/B stores are served first (store priority boost).
     hist_fill = str(S.get("historical_lot_fill", True)).lower() not in ("false", "0", "no")
@@ -1323,6 +1331,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 cap_note = ((cap_note or "") + f" shelf check: DTS shows {_oc['dts_onhand']}u and no sales in "
                             f"{_oc['quiet_weeks']} wks — capped at {oh_check_wk:g} wks until the DSM confirms "
                             f"the shelf").strip()
+        if l.get("potential") and l["plannable"]:
+            # a new placement starts with at least one tray and never more than the setting
+            l["tray_cap"] = pot_max if l["tray_cap"] is None else min(l["tray_cap"], pot_max)
+            trays = min(max(trays, 1), l["tray_cap"])
+            cap_note = ((cap_note or "") + f" new placement: {trays} tray(s) to start").strip()
         if l.get("directed_trays"):                                       # exact, by approval
             trays = l["directed_trays"]
             cap_note = ((cap_note or "") + " directed shipment (manager-approved scenario)").strip()
@@ -1684,6 +1697,71 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                f"Ceramic demand ({no_ceramic['rate_moved']:,.0f}u/wk) moved to their Littles line "
                f"({no_ceramic['new_littles_lines']:,} had no Littles line before).",
                sku_id=_ct, severity="info", units=no_ceramic["units"], from_sku=_cf)
+    # NEW PLACEMENTS: a product an AA / A / B store has no line for, that at least
+    # test_item_min_comparable_stores stores of the same grade and region sell, gets a line at
+    # the comparable stores' median weekly rate, capped at new_placement_max_trays. Only products
+    # with stock clearly beyond proven need (new_placement_min_surplus_share of supply) qualify,
+    # so a new placement never takes scarce stock from a proven seller. Store rules, the approved
+    # assortment and every later gate, limit and cart rule still apply.
+    newp = {"grades": sorted(pot_grades), "max_trays": pot_max, "max_products": pot_products, "lines": 0,
+            "stores": 0, "skus": 0, "accessory_lines": 0}
+    if pot_grades and pot_products > 0:
+        _cmin = max(1, int(float(S.get("test_item_min_comparable_stores", 5) or 5)))
+        _need = defaultdict(float)
+        _pool = defaultdict(lambda: defaultdict(list))        # (grade, region) -> sku -> weekly rates
+        _has = defaultdict(set)
+        for (_st, _sk), _l in lines.items():
+            _has[_st].add(_sk)
+            if _l["plannable"]:
+                _need[_sk] += _l["trays"] * _l["upt"]
+            if _l["fc"] > 0:
+                _s = stores.get(_st) or {}
+                _pool[(_s.get("volume_code"), _s.get("region"))][_sk].append(_l["fc"])
+        _long = {sk for sk in plannable if sk in pack and supply.get(sk, 0) > 0
+                 and supply[sk] - _need[sk] >= max(pot_surplus * supply[sk], int(pack[sk].get("units_per_tray") or 1))
+                 and (sku_info[sk].get("ipr_family") or "Unmapped") not in ("Prebuilt Cart", "Unmapped")}
+        _np_st, _np_sk = set(), set()
+        for st_id in sorted(_has):
+            _s = stores.get(st_id) or {}
+            if _s.get("volume_code") not in pot_grades:
+                continue
+            _rule, _asst = store_rule.get(st_id), _s.get("approved_assortment")
+            _opts = []
+            for _sk, _rates in (_pool.get((_s.get("volume_code"), _s.get("region"))) or {}).items():
+                if _sk not in _long or _sk in _has[st_id] or len(_rates) < _cmin:
+                    continue
+                _i = sku_info[_sk]
+                _fam = _i.get("ipr_family") or "Unmapped"
+                if isinstance(_asst, (list, tuple)) and _asst and _fam not in _asst:
+                    continue
+                if _rule and not store_rules.sku_allowed(_rule, _i, directed=False)[0]:
+                    continue
+                _med = sorted(_rates)[len(_rates) // 2]
+                if _med <= 0:
+                    continue
+                _opts.append((-_med * (price(_sk)[0] or 0.0), _sk, _med, len(_rates), _fam))
+            for _neg, _sk, _med, _nc, _fam in sorted(_opts)[:pot_products]:
+                _p, _psrc = price(_sk)
+                nl = dict(
+                    store_id=st_id, sku_id=_sk, family=_fam, fc=_med,
+                    method=f"new placement: median of {_nc} comparable stores (same grade and region), not sold here before",
+                    r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="no history at this store",
+                    oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=0.0, cover_days=0.0,
+                    risk="Unknown", need=0.0, upt=int(pack[_sk].get("units_per_tray") or 1), trays=0, cap_note=None,
+                    price=_p, price_src=_psrc, last_del=None, sales13=0.0, cohort=0.0, stock_at_arrival=None,
+                    inbound_later=[], lost_before_arrival=0.0, old_projected=0.0, plannable=True, oh_conflict=None,
+                    fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None), accessory=is_accessory(_sk),
+                    acc_hist=False, best_lot=None, demand_estimate=None, stockout_recovery=None, potential=True)
+                lines[(st_id, _sk)] = nl
+                size_line(nl)
+                newp["lines"] += 1
+                newp["accessory_lines"] += bool(nl["accessory"])
+                _np_st.add(st_id)
+                _np_sk.add(_sk)
+        newp.update(stores=len(_np_st), skus=len(_np_sk))
+        log(f"New placements: {newp['lines']:,} store x SKU lines at {newp['stores']:,} {'/'.join(sorted(pot_grades))} "
+            f"stores across {newp['skus']} products with stock beyond proven need "
+            f"({newp['accessory_lines']:,} Climb-itt accessory lines)")
     log(f"Store x SKU lines with velocity: {len(lines):,} (all SKUs, for the objective) · "
         f"plannable: {sum(1 for l in lines.values() if l['plannable']):,} · with need: "
         f"{sum(1 for l in lines.values() if l['trays'] > 0):,}")
@@ -3158,8 +3236,22 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                             left -= 1
                         fullsh["shelves_cut"] += 1
                     touched = True
-                _pack_store(store_id, [l for l in o["lines"] if l.get("alloc_trays", 0) > 0])
+                _kp = [l for l in o["lines"] if l.get("alloc_trays", 0) > 0]
+                if not _kp:
+                    # every tray of the store was cut with its partial shelves: nothing ships
+                    # (found 12/01: an empty order crashed the packer)
+                    fullsh["stores_routine_pushed"] += 1
+                    decide("pushed_min_cart", "Routine order pushed to next week: no shelf could be filled "
+                                              "(every partial shelf was cut)",
+                           store_id=store_id, severity="info", stage="full_shelves")
+                    del orders[store_id]
+                    o = None
+                    break
+                _pack_store(store_id, _kp)
                 o = orders[store_id]
+            if o is None:
+                fullsh["stores"] += 1
+                continue
             if not touched:
                 continue
             fullsh["stores"] += 1
@@ -6031,6 +6123,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "dual_use_conversion": {k: v for k, v in dual.items() if k != "lines"} | {"lines": len(dual["lines"])},
         "no_ceramic": no_ceramic,
         "on_the_road": road,
+        "new_placements": newp,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
         "fill_open_positions": fillpos,
