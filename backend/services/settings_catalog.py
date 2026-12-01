@@ -133,6 +133,16 @@ CATALOG = [
               "best stores (most forecast weekly sales) to push this order. Their demand is scaled up until "
               "the order sizes to the carts below, they are served first, and their cart minimum is that many "
               "carts. This ships more than the stores' own history supports. Remove the merchant to stop."),
+    dict(key="focus_store_ids", group="Demand and goal", label="Focus stores by store number", kind="list", default=[],
+         help="Josh 12/01: store numbers that, when they are on the order with fewer carts than the number "
+              "below, get more carts built only from stock no other store took, even when their own demand "
+              "does not call for it (first use: the AA and A stores on the Week 50 order). Nothing is taken "
+              "from other stores and tray limits still hold. Comma separated; empty = none. Clear it when the "
+              "push is over."),
+    dict(key="focus_topup_families", group="Demand and goal", label="Families a top-up cart may carry a full shelf of",
+         kind="list", default=["Dish Garden"],
+         help="Josh 12/01: the second cart of a named focus store should carry dish gardens. A product of these "
+              "families may take up to one full shelf of free stock on a top-up, also where it is new to the store."),
     dict(key="focus_carts_per_store", group="Demand and goal", label="Merchant focus: carts per focus store",
          kind="int", default=2, min=1, max=4, help="Carts each focus store is sized toward."),
     dict(key="focus_max_demand_multiplier", group="Demand and goal",

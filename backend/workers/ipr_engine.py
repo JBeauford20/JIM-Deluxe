@@ -1775,7 +1775,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
              "max_multiplier": float(S.get("focus_max_demand_multiplier", 4) or 1), "stores": [],
              "by_merchant": {}}
     focus_stores = set()
-    if focus["merchants"]:
+    # Named stores (Josh 12/01: "AA and A stores already on the order get at least 2 carts, even
+    # if they do not call for it ... pull from avail, not other stores"): topped up late, from
+    # stock nobody else took (see TOP-UP FROM FREE STOCK after the stop minimum).
+    _fsi = set()
+    for _x in (S.get("focus_store_ids") or []):
+        try:
+            _fsi.add(int(str(_x).strip()))
+        except ValueError:
+            pass
+    focus["named_stores"] = len(_fsi)
+    if focus["merchants"] or _fsi:
         _by_st = defaultdict(list)
         for (_st, _sk), _l in lines.items():
             _by_st[_st].append(_l)
@@ -4710,6 +4720,93 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 f"{stopmin['stores_rebuilt']:,} rebuilt · {stopmin['stores_added_after_handback']:,} more stores "
                 f"built from the freed stock · {stopmin['stores_held']:,} held "
                 f"({stopmin['units_held']:,}u, ${stopmin['wholesale_held']:,.0f}) · reasons {stopmin['held_by_reason']}")
+
+        # TOP-UP FROM FREE STOCK (Josh 12/01). A named store (focus_store_ids) that is on the order
+        # with fewer than focus_carts_per_store carts gets more carts built ONLY from stock no other
+        # store took: its own routine trays go back to the pool, its demand is scaled up, and the
+        # shared builder rebuilds it to the target with full shelves and full carts. Nothing is taken
+        # from another store, every tray limit holds (H2O / Terrarium store limit, one accessory
+        # box), and a store that cannot reach the target is restored exactly as it was.
+        topup = {"named_stores": len(_fsi), "on_order_under_target": 0, "stores_topped_up": 0, "carts_added": 0,
+                 "units_added": 0, "wholesale_added": 0.0, "not_reached": 0, "multipliers": {}}
+        if _fsi:
+            _tgt_c = focus["carts_per_store"]
+            _tf = S.get("focus_topup_families")
+            _topup_fams = {str(f).strip() for f in (["Dish Garden"] if _tf is None else (_tf or [])) if str(f).strip()}
+            _why_nr = Counter()
+            _mults = sorted({2.0, 4.0, max(1.0, focus["max_multiplier"]), max(1.0, focus["max_multiplier"]) * 2})
+            for st_id in sorted(_fsi, key=lambda st_: (-_store_prio(st_), st_)):
+                o_ = orders.get(st_id)
+                if not o_ or not o_["carts"] or len(o_["carts"]) >= _tgt_c or st_id not in _sc_lines:
+                    continue
+                if (stores.get(st_id) or {}).get("capacity_carts"):
+                    continue
+                topup["on_order_under_target"] += 1
+                n0 = len(o_["carts"])
+                u0 = sum(l.get("alloc_units", 0) or 0 for l in o_["lines"])
+                w0 = sum(c["wholesale_value"] for c in o_["carts"])
+                _ids0 = {id(l) for l in _sc_lines[st_id]}
+                _ls0 = list(_sc_lines[st_id]) + [l for l in o_["lines"] if id(l) not in _ids0]
+                _done = False
+                for _m in _mults:
+                    outer = _snapshot(st_id, _ls0)
+                    _ht_now = sum(l.get("alloc_trays", 0) or 0 for l in o_["lines"] if l["family"] in H2O_TERR_FAMILIES)
+                    _ht_room = max(0, ht_store_max - _ht_now) if ht_store_max > 0 else 10 ** 6
+                    for l in _ls0:
+                        if not _is_routine(l) or not l.get("plannable"):
+                            continue
+                        _a0 = l.get("alloc_trays", 0) or 0
+                        l.setdefault("fc_before_focus", l["fc"])
+                        l["fc"] = l["fc_before_focus"] * _m
+                        size_line(l)
+                        if l["family"] in H2O_TERR_FAMILIES:
+                            _x = min(_ht_room, max(0, (l.get("tray_cap") or 10 ** 6) - _a0))
+                            l["trays"] = l["tray_cap"] = _a0 + _x       # store limit: combined, never passed
+                            _ht_room -= _x
+                        elif l["family"] in _topup_fams:
+                            # Josh 12/01: the second cart should carry dish gardens (and 12cm / 17cm
+                            # where any is free): up to one full shelf, also for a new placement
+                            _tps = max(1, int((pack.get(l["sku_id"]) or {}).get("trays_per_shelf") or 1))
+                            l["tray_cap"] = max(l.get("tray_cap") or 0, _a0 + _tps)
+                            l["trays"] = max(l["trays"], _a0 + _tps)
+                    has_r = any(_is_routine(l) and l.get("alloc_trays", 0) > 0 for l in o_["lines"])
+                    seed = None
+                    if has_r:
+                        _hand_back_routine(st_id)
+                        seed = _seeds.get(st_id)
+                    ok, info = _build_routine_carts(st_id, _tgt_c, "focus_topup", seed)
+                    o2 = orders.get(st_id)
+                    if ok and o2 and len(o2["carts"]) >= _tgt_c:
+                        _done = True
+                        u1 = sum(l.get("alloc_units", 0) or 0 for l in o2["lines"])
+                        w1 = sum(c["wholesale_value"] for c in o2["carts"])
+                        topup["stores_topped_up"] += 1
+                        topup["carts_added"] += len(o2["carts"]) - n0
+                        topup["units_added"] += u1 - u0
+                        topup["wholesale_added"] += w1 - w0
+                        topup["multipliers"][str(_m)] = topup["multipliers"].get(str(_m), 0) + 1
+                        for l in o2["lines"]:
+                            if l.get("fc_before_focus") is not None and (l.get("alloc_trays", 0) or 0) > 0:
+                                l["focus_multiplier"] = _m
+                        decide("focus_topup",
+                               f"Topped up from {n0} to {len(o2['carts'])} carts from stock no other store took "
+                               f"(+{u1 - u0:,}u, +${w1 - w0:,.0f}); demand scaled {_m:g}x, beyond the store's own "
+                               f"history, by instruction", store_id=st_id, severity="warning",
+                               carts_before=n0, carts_after=len(o2["carts"]), units_added=u1 - u0, multiplier=_m)
+                        break
+                    _restore(outer, st_id, _ls0)
+                    o_ = orders.get(st_id)
+                    if not o_:
+                        break
+                if not _done:
+                    topup["not_reached"] += 1
+                    _why_nr[_last_why.get(st_id) or "?"] += 1
+            topup["wholesale_added"] = round(topup["wholesale_added"], 2)
+            topup["not_reached_reasons"] = dict(_why_nr)
+            log(f"Top-up from free stock: {topup['stores_topped_up']:,} of {topup['on_order_under_target']:,} named "
+                f"stores brought to {_tgt_c} carts (+{topup['carts_added']:,} carts, +{topup['units_added']:,}u, "
+                f"+${topup['wholesale_added']:,.0f}) · {topup['not_reached']:,} could not be filled from free stock")
+        focus["top_up"] = topup
 
         # STOP BUDGET (default stop rule). Trucks run within a region (the network's trucks are the
         # sum of the regions'). Per region: trucks = ceil(carts / truck_cart_capacity),
