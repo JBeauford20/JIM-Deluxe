@@ -127,6 +127,18 @@ CATALOG = [
     dict(key="test_item_min_comparable_stores", group="Minimum order and carts",
          label="Comparable stores that must sell a product before it is tried", kind="int", default=5, min=1, max=50,
          help="Stores of the same grade and region with sales of the product. Was 10."),
+    dict(key="focus_merchant_stores", group="Demand and goal", label="Merchant focus: best stores to push, by merchant",
+         kind="map_int", default={}, min=0, max=500, allow_blank=True,
+         help="Josh 12/01 (Arnie Sherman asked for inventory). Merchant name = how many of that merchant's "
+              "best stores (most forecast weekly sales) to push this order. Their demand is scaled up until "
+              "the order sizes to the carts below, they are served first, and their cart minimum is that many "
+              "carts. This ships more than the stores' own history supports. Remove the merchant to stop."),
+    dict(key="focus_carts_per_store", group="Demand and goal", label="Merchant focus: carts per focus store",
+         kind="int", default=2, min=1, max=4, help="Carts each focus store is sized toward."),
+    dict(key="focus_max_demand_multiplier", group="Demand and goal",
+         label="Merchant focus: most a store's demand may be scaled up", kind="number", default=4, min=1, max=10,
+         help="A focus store whose own demand cannot reach the carts above even at this multiple ships what "
+              "it can fill."),
     dict(key="new_placement_grades", group="Demand and goal", label="Store grades that get new placements",
          kind="list", default=["AA", "A", "B"],
          help="Josh 12/01: size on what a store can sell, not only what it has sold. A store of these grades "

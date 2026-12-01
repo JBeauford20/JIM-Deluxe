@@ -1762,6 +1762,57 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         log(f"New placements: {newp['lines']:,} store x SKU lines at {newp['stores']:,} {'/'.join(sorted(pot_grades))} "
             f"stores across {newp['skus']} products with stock beyond proven need "
             f"({newp['accessory_lines']:,} Climb-itt accessory lines)")
+    # MERCHANT FOCUS (Josh 12/01: Arnie Sherman asked for inventory; "focus on his best stores,
+    # around 50-60 of the best, 2 carts each"). For each merchant in focus_merchant_stores, the
+    # N stores with the most forecast weekly sales are focus stores: their demand is scaled up
+    # (at most focus_max_demand_multiplier) until the order sizes to focus_carts_per_store
+    # carts, their lines are served first, and the cart minimum for them is that many carts.
+    # This ships more than the store's own history supports, on purpose; each line keeps its
+    # unscaled rate (fc_before_focus) and the summary reports what was added.
+    _fm = S.get("focus_merchant_stores") or {}
+    focus = {"merchants": {str(k): int(v) for k, v in _fm.items() if v not in (None, "", 0)},
+             "carts_per_store": int(float(S.get("focus_carts_per_store", 2) or 2)),
+             "max_multiplier": float(S.get("focus_max_demand_multiplier", 4) or 1), "stores": [],
+             "by_merchant": {}}
+    focus_stores = set()
+    if focus["merchants"]:
+        _by_st = defaultdict(list)
+        for (_st, _sk), _l in lines.items():
+            _by_st[_st].append(_l)
+        _grade_rank = {g: i for i, g in enumerate(("AA", "A", "B", "C+", "C", "C-", "D"))}
+        for _m, _n in focus["merchants"].items():
+            _cand = [(_st, sum(_l["fc"] * usd(_l) for _l in _ls if _l["plannable"]))
+                     for _st, _ls in _by_st.items()
+                     if (stores.get(_st) or {}).get("merchant") == _m]
+            _cand = [c for c in _cand if c[1] > 0]
+            _cand.sort(key=lambda c: (-c[1], c[0]))
+            _pick = [c[0] for c in _cand[:_n]]
+            focus_stores.update(_pick)
+            focus["by_merchant"][_m] = {"stores_with_demand": len(_cand), "focus_stores": len(_pick)}
+        # size to completely full carts: partial shelves are cut and thin carts trimmed later, so
+        # an order sized to the bare minimum (3 shelves a cart) ends up one cart
+        _tgt_sh = focus["carts_per_store"] * CART_SHELVES
+        for _st in sorted(focus_stores):
+            _ls = [_l for _l in _by_st[_st] if _l["plannable"] and not _l.get("directed_trays")]
+            for _l in _ls:
+                _l["fc_before_focus"] = _l["fc"]
+            _mult = 1.0
+            for _it in range(6):
+                _sh = sum(_l["trays"] / max(1, int((pack.get(_l["sku_id"]) or {}).get("trays_per_shelf") or 1))
+                          for _l in _ls)
+                if _sh >= _tgt_sh or _mult >= focus["max_multiplier"] - 1e-9:
+                    break
+                _mult = min(focus["max_multiplier"], _mult * max(1.15, _tgt_sh / max(_sh, 0.25)))
+                for _l in _ls:
+                    _l["fc"] = _l["fc_before_focus"] * _mult
+                    size_line(_l)
+            if _mult > 1.0:
+                for _l in _ls:
+                    _l["focus_multiplier"] = round(_mult, 2)
+                    _l["method"] = f"{_l['method']} × merchant focus {_mult:.2f}x"
+            focus["stores"].append({"store_id": _st, "multiplier": round(_mult, 2)})
+        log(f"Merchant focus: {len(focus_stores)} stores {focus['by_merchant']} sized toward "
+            f"{focus['carts_per_store']} carts each (demand scaled up to {focus['max_multiplier']:g}x)")
     log(f"Store x SKU lines with velocity: {len(lines):,} (all SKUs, for the objective) · "
         f"plannable: {sum(1 for l in lines.values() if l['plannable']):,} · with need: "
         f"{sum(1 for l in lines.values() if l['trays'] > 0):,}")
@@ -2156,6 +2207,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         l["priority"] += grade_boost.get((stores.get(l["store_id"]) or {}).get("volume_code"), 0.0)
         if l.get("directed_trays"):
             l["priority"] += 10.0            # filled before routine need when supply is short
+        elif l["store_id"] in focus_stores:
+            l["priority"] += 5.0             # merchant focus stores are served before other routine need
         l["sku_fit"] = (sf_w["sku_velocity"] * (l["fc"] / max(1e-9, store_max_fc[l["store_id"]]))
                         + sf_w["mature_delivery_sales"] * conv01
                         + sf_w["projected_need"] * min(1.0, l["need"] / max(1e-9, l["fc"] * l["cover_wk"]))
@@ -4156,6 +4209,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     _msg = {str(g): int(v) for g, v in (_msg or {}).items() if v not in (None, "")}
 
     def min_stop_of(st_):
+        if st_ in focus_stores:
+            return max(focus["carts_per_store"], _msg.get(store_cadence(st_)[0], min_stop))
         return _msg.get(store_cadence(st_)[0], min_stop)
 
     # Soft minimum (Josh 12/01, as in Jason's Week 50 order): a store that cannot reach its
@@ -6124,6 +6179,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "no_ceramic": no_ceramic,
         "on_the_road": road,
         "new_placements": newp,
+        "merchant_focus": focus,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
         "fill_open_positions": fillpos,
