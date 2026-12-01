@@ -2535,8 +2535,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         # grade's share of one cart (AA/A 20%, B 10%, C and D none). Stopped families, store rules,
         # variety bans, the approved assortment, hard goods and seasonal items stay out.
         _cmp_on = str(S.get("gap_fill_test_items", True)).lower() not in ("false", "0", "no")
-        _cmp_share = {"AA": .20, "A": .20, "B": .10}
-        _cmp_min, _cmp_max = 10, 3
+        # Josh 12/01: "look at what we think they can sell too, not just what they have sold":
+        # the share of a cart, the number of products and the evidence needed are settings.
+        _tis = S.get("test_item_cart_share_by_grade")
+        _cmp_share = ({str(g): float(v) for g, v in _tis.items() if v not in (None, "")} if isinstance(_tis, dict)
+                      else {"AA": .40, "A": .40, "B": .30})
+        _cmp_min = max(1, int(float(S.get("test_item_min_comparable_stores", 5) or 5)))
+        _cmp_max = max(0, int(float(S.get("test_item_max_products", 6) or 0)))
         _cmp = defaultdict(lambda: defaultdict(list))      # (grade, region) -> sku -> [weekly rates]
         if _cmp_on:
             for (_st, _sk), _l in lines.items():
@@ -4061,7 +4066,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     def min_stop_of(st_):
         return _msg.get(store_cadence(st_)[0], min_stop)
 
-    stopmin = {"min": min_stop, "min_by_grade": _msg,
+    # Soft minimum (Josh 12/01, as in Jason's Week 50 order): a store that cannot reach its
+    # minimum still ships the full carts it can fill. Strict = its routine order waits a week.
+    _stop_strict = str(S.get("min_carts_per_stop_strict", False)).lower() in ("true", "1", "yes")
+    stopmin = {"min": min_stop, "min_by_grade": _msg, "strict": _stop_strict, "stores_shipped_under_minimum": 0,
+               "wholesale_shipped_under_minimum": 0.0,
                "enabled": stop_rule == "minimum" and max(list(_msg.values()) or [min_stop]) >= 2,
                "stores_under": 0, "stores_rebuilt": 0,
                "stores_held": 0, "units_held": 0, "wholesale_held": 0.0, "units_rebuilt": 0,
@@ -4508,6 +4517,26 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                            f"sell-through {(info.get('sellthrough') or 0):.0%}", store_id=st_id, severity="info",
                            units=info["units"], carts_before=n0, carts_after=len(orders[st_id]["carts"]))
                     continue
+                if not _stop_strict:
+                    # could not reach the minimum: ship the full carts it can fill (its own order first)
+                    _why_min = info.get("why")
+                    ok1, info1 = _build_routine_carts(
+                        st_id, SR.routine_target(1, _protected_cart_count(st_id)), "stop_minimum",
+                        _seeds.get(st_id))
+                    if ok1 and info1.get("carts"):
+                        stopmin["stores_shipped_under_minimum"] += 1
+                        stopmin["wholesale_shipped_under_minimum"] += info1["wholesale"]
+                        decisions[:] = [d_ for d_ in decisions
+                                        if not (d_[0] == "pushed_min_cart" and d_[1] == st_id)]
+                        decide("stop_minimum_shipped_under",
+                               f"Ships {len(orders[st_id]['carts'])} cart(s), under the {min_stop}-cart minimum "
+                               f"for its grade: a second full, demand-backed cart could not be built "
+                               f"({_why_min}). {info1['units']:,}u, projected sell-through "
+                               f"{(info1.get('sellthrough') or 0):.0%}.", store_id=st_id, severity="warning",
+                               units=info1["units"], carts=len(orders[st_id]["carts"]), why=_why_min,
+                               grade=store_cadence(st_id)[0])
+                        continue
+                    info = info1 if info1.get("why") else info
                 _g = store_cadence(st_id)[0]
                 _held_by_rule.add(st_id)
                 stopmin["stores_held"] += 1
@@ -4526,6 +4555,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             stopmin["real_pack_rejections_examples"] = _pack_miss
             stopmin["held_by_grade"] = dict(_hg)
             stopmin["wholesale_held"] = round(stopmin["wholesale_held"], 2)
+            stopmin["wholesale_shipped_under_minimum"] = round(stopmin["wholesale_shipped_under_minimum"], 2)
             stopmin["wholesale_rebuilt"] = round(stopmin["wholesale_rebuilt"], 2)
             stopmin["wholesale_added_after_handback"] = round(stopmin["wholesale_added_after_handback"], 2)
             min_stop = stopmin["min"]
@@ -5951,7 +5981,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                  regions_over=[r for r, v in routing["by_region"].items() if not v["pass"]]),
         SR.check("single_cart_stops_not_directed", routing["single_cart_stops"]
                  - routing["single_cart_stops_directed_only"], 0, "==", "routing",
-                 informational=stop_rule != "minimum", stop_rule=stop_rule,
+                 informational=stop_rule != "minimum" or not _stop_strict, stop_rule=stop_rule,
                  directed_only_exceptions=routing["single_cart_stops_directed_only"]),
         SR.check("directed_only_stops", sum(1 for v in _stop_info.values() if v[1]), 0, "==", "routing",
                  informational=True, note="approved directed / pre-built-only stops: exceptions, never touched",

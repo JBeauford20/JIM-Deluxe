@@ -110,6 +110,23 @@ CATALOG = [
               "the same stop count. A store under its minimum is rebuilt from free stock with full, "
               "demand-backed carts; if that fails its routine order waits a week and the sales at risk are "
               "reported. Used when the routing rule is 'minimum'. A blank grade uses the single value below."),
+    dict(key="min_carts_per_stop_strict", group="Minimum order and carts",
+         label="Hold a store that cannot reach its minimum carts", kind="bool", default=False,
+         help="Off (Josh 12/01, as in Jason's Week 50 order): the engine tries to build the minimum for the "
+              "grade; a store that cannot reach it still ships the full carts it can fill and is listed as "
+              "under its minimum. On: its routine order waits a week."),
+    dict(key="test_item_cart_share_by_grade", group="Minimum order and carts",
+         label="Share of a cart that may be products new to the store, by grade", kind="grade_pct",
+         default={"AA": .40, "A": .40, "B": .30}, min=0, max=1, allow_blank=True,
+         help="When a store's own sellers cannot finish a cart, products it has not sold but comparable "
+              "stores (same grade and region) sell may complete it, one tray per product. This is the "
+              "most of one cart they may take. Blank or 0 = none for that grade. Was 20% AA/A, 10% B."),
+    dict(key="test_item_max_products", group="Minimum order and carts",
+         label="Most products new to the store per order", kind="int", default=6, min=0, max=12,
+         help="One tray each. Was 3."),
+    dict(key="test_item_min_comparable_stores", group="Minimum order and carts",
+         label="Comparable stores that must sell a product before it is tried", kind="int", default=5, min=1, max=50,
+         help="Stores of the same grade and region with sales of the product. Was 10."),
     dict(key="min_carts_per_stop", group="Minimum order and carts",
          label="Minimum carts per delivery stop (routing rule: minimum)", kind="int", default=2, min=0, max=4,
          help="Routing 11/25: a truck carries about 45 carts and at most 20 stops, so one-cart stops make "
