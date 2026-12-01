@@ -736,7 +736,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _c, _, _vname = _vt[6:].partition("|")
             _codes = frozenset(x.strip() for x in _c.split(",") if x.strip()) or None
         a["_codes"], a["_vname"] = _codes, (_vname or None)
-        _sh = min(dir_max, int(round(float(a["value_numeric"] or 0))))
+        _vn = float(a["value_numeric"] or 0)
+        _sh = min(dir_max, int(round(_vn)))
+        # part of a shelf (Josh 12/01: "boxes of stakes and wire" for one store): a value under
+        # one shelf sends that share of a shelf in whole trays / boxes, at least one
+        _part = _vn if 0 < _vn < 1 and _sh == 0 else None
+        if _part:
+            _sh = 1
         _skus = sorted((k for k in supply
                         if k in sku_info and (pack.get(k) or {}).get("trays_per_shelf")
                         and (pack.get(k) or {}).get("units_per_tray")
@@ -749,6 +755,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             for i in range(_sh):
                 k = _skus[i % len(_skus)]
                 t = int(pack[k]["trays_per_shelf"])
+                if _part:
+                    t = max(1, int(round(_part * t)))
                 e_ = dir_trays.setdefault((sid, k), [0, a["adj_id"], a["_codes"], a["_vname"]])
                 e_[0] += t
                 scn_fx[a["adj_id"]]["trays_requested"] += t
@@ -4677,9 +4685,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if not _stop_strict:
                     # could not reach the minimum: ship the full carts it can fill (its own order first)
                     _why_min = info.get("why")
+                    # target = the carts it had: a cart that mixed directed product with its
+                    # routine plants counts once (found 12/01, store 1083: the plants were dropped
+                    # and the directed boxes shipped on an almost empty cart)
                     ok1, info1 = _build_routine_carts(
-                        st_id, SR.routine_target(1, _protected_cart_count(st_id)), "stop_minimum",
-                        _seeds.get(st_id))
+                        st_id, max(1, _before[st_id][0]), "stop_minimum", _seeds.get(st_id))
                     if ok1 and info1.get("carts"):
                         stopmin["stores_shipped_under_minimum"] += 1
                         stopmin["wholesale_shipped_under_minimum"] += info1["wholesale"]
