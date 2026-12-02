@@ -1904,6 +1904,76 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             stocked["lines_added"] += 1
             _fam_add[_i.get("family") or _fam] += 1
             _sr_st.add(_st)
+        # FIRST TRAY (Jason 12/02: medium terrariums "go back to December, January and February when
+        # we had them in stock but only ship one tray per store"; dish gardens "earlier stocked
+        # periods"; Wire and Stakes "one box per SKU at stores that have sold that exact item").
+        # A listed SKU gets exactly one tray (or box) at a store of these grades that has sold
+        # that exact SKU at any time in the sales history and has none to speak of now.
+        _ft = set()
+        for _x in (S.get("first_tray_skus") or []):
+            try:
+                _ft.add(int(str(_x).strip()))
+            except ValueError:
+                pass
+        _ft_min = float(S.get("first_tray_min_units_sold", 2) or 1)
+        stocked["first_tray"] = {"skus": sorted(_ft), "lines": 0, "stores": 0, "by_sku": {}}
+        _ft = {sk for sk in _ft if sk in plannable and sk in pack and supply.get(sk, 0) > 0 and sk in sku_info}
+        if _ft:
+            cur.execute("""SELECT sa.store_id, sa.sku_id, SUM(sa.units_sold)::float AS u,
+                                  COUNT(DISTINCT date_trunc('week', sa.sale_date)) AS wks,
+                                  MIN(sa.sale_date) AS d0, MAX(sa.sale_date) AS d1
+                           FROM sales sa
+                           WHERE sa.store_id = ANY(%s) AND sa.sku_id = ANY(%s) AND sa.units_sold > 0
+                             AND sa.sale_date <= %s GROUP BY 1, 2""", (_sst, sorted(_ft), anchor))
+            _ft_st, _ft_sku = set(), Counter()
+            for r_ in cur.fetchall():
+                _st, _sk = r_["store_id"], r_["sku_id"]
+                if (r_["u"] or 0) < _ft_min:
+                    continue
+                _i = sku_info[_sk]
+                _fam = _i.get("ipr_family") or "Unmapped"
+                _upt = int(pack[_sk].get("units_per_tray") or 1)
+                _rate = max(float(r_["u"]) / max(1, int(r_["wks"])) * 0.5, _upt / 5.0 * 0.6)
+                _note = (f"first tray: sold {r_['u']:.0f}u of this exact item here in {int(r_['wks'])} weeks "
+                         f"between {r_['d0']} and {r_['d1']}")
+                _l = lines.get((_st, _sk))
+                if _l is not None:
+                    if (not _l["plannable"] or _l.get("directed_trays") or _l["trays"] > 0
+                            or _l.get("projected", 0.0) >= _upt / 2.0 or _l.get("oh_conflict")):
+                        continue
+                    _l.setdefault("fc_before_focus", _l["fc"])
+                    _l["fc"] = max(_l["fc"], _rate)
+                    _l["potential"], _l["first_tray"] = True, True
+                    _l["method"] = f"{_l['method']} × {_note}"
+                    size_line(_l)
+                else:
+                    _ld = (dels.get((_st, _sk)) or {}).get("last_del")
+                    if _ld is not None and (anchor - _ld).days <= 91:
+                        continue
+                    _s = stores.get(_st) or {}
+                    _rule, _asst = store_rule.get(_st), _s.get("approved_assortment")
+                    if isinstance(_asst, (list, tuple)) and _asst and _fam not in _asst:
+                        continue
+                    if _rule and not store_rules.sku_allowed(_rule, _i, directed=False)[0]:
+                        continue
+                    _p, _psrc = price(_sk)
+                    nl = dict(
+                        store_id=_st, sku_id=_sk, family=_fam, fc=_rate, method=_note,
+                        r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="no stock in the last 13 weeks",
+                        oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=0.0, cover_days=0.0,
+                        risk="Unknown", need=0.0, upt=_upt, trays=0, cap_note=None,
+                        price=_p, price_src=_psrc, last_del=_ld, sales13=0.0, cohort=0.0, stock_at_arrival=None,
+                        inbound_later=[], lost_before_arrival=0.0, old_projected=0.0, plannable=True, oh_conflict=None,
+                        fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None), accessory=is_accessory(_sk),
+                        acc_hist=True, best_lot=None, demand_estimate=None, stockout_recovery=None,
+                        potential=True, first_tray=True, stocked_line=True)
+                    lines[(_st, _sk)] = nl
+                    size_line(nl)
+                stocked["first_tray"]["lines"] += 1
+                _ft_st.add(_st)
+                _ft_sku[str(_sk)] += 1
+            stocked["first_tray"].update(stores=len(_ft_st), by_sku=dict(_ft_sku))
+            log(f"First tray: {stocked['first_tray']['lines']:,} one-tray lines at {len(_ft_st):,} stores {dict(_ft_sku)}")
         stocked["stores"] = len(_sr_st)
         stocked["added_by_family"] = dict(_fam_add.most_common())
         log(f"Stocked rate ({'/'.join(stocked['grades'])}, best {_n} of 56 weeks per product): "
@@ -2519,7 +2589,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             if any((l.get("tray_cap") or 0) > ht_max for l in _ls):
                 continue                      # verified full-price seller: per-line limits only
             left = ht_store_max
-            for l in sorted(_ls, key=lambda x: (-x["fc"], x["sku_id"])):
+            # a first-tray line (Jason 12/02: one tray of medium terrariums per store) takes its slot first
+            for l in sorted(_ls, key=lambda x: (0 if x.get("first_tray") else 1, -x["fc"], x["sku_id"])):
                 t = min(l["trays"], left)
                 if t < l["trays"]:
                     l["trays_before_tray_cap"] = l.get("trays_before_tray_cap") or l["trays"]

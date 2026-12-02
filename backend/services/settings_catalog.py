@@ -170,6 +170,11 @@ CATALOG = [
               "weeks at that store in the last 56 (Mother's Day week and the week before left out). Products "
               "the store sold when stocked but has not sold in the last 13 weeks get a line too. Tray limits, "
               "store rules and the cart sell-through test still apply. Comma separated; empty = off."),
+    dict(key="first_tray_skus", group="Demand and goal", label="First tray: SKUs that ship one tray to past sellers",
+         kind="list", default=[],
+         help="Jason 12/02: for the grades above, each SKU listed ships exactly one tray (or box) to a store "
+              "that has sold that exact SKU at any time and has none now. Used for medium terrariums, dish "
+              "gardens, Climb-itt Support Wire and Stakes. Comma separated SKU numbers; empty = off."),
     dict(key="stocked_rate_weeks", group="Demand and goal", label="Sold when stocked: how many best weeks",
          kind="number", default=8, min=4, max=26,
          help="The average of this many of the product's best weeks at the store is its rate."),
