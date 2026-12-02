@@ -43,6 +43,7 @@ import stop_rules as SR
 import cart_menu as CM
 import master_flex as MF
 import store_rules
+import ad_calendar as ADS
 from db_conn import get_conn
 # Proven pieces carried over from the legacy engine (physical/packing truths, not policy)
 from recommendation_engine import (CART_SHELVES, CART_CEILING_IN, MIN_SHELF_CLEAR_IN,
@@ -6563,8 +6564,31 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                    f"{c_['check']} = {c_['value']} (target {c_['op']} {c_['target']}, {c_['audience']})"
                    for c_ in _checks if not c_["pass"]),
                severity="warning", failing=release_scorecard["failing"])
+    # AD CALENDAR (Josh 12/02): which ads this order has to supply, which are live when it lands,
+    # which are coming. Read-only: it reports, it does not change the order.
+    try:
+        cur.execute("SAVEPOINT ad_calendar_report")
+        ad_report = ADS.report(
+            cur, shipping_week,
+            {k_: (l_.get("alloc_units", 0) or 0) for k_, l_ in ship.items()},
+            {sk_: (i_.get("family") or "") for sk_, i_ in sku_info.items()},
+            store_arrival=store_arrival, default_arrival=arrival)
+        for _ln in ADS.log_lines(ad_report):
+            log(_ln)
+        for _r in ad_report["shipping_this_week"]:
+            _short = _r["stores_in_scope"] - _r["stores_shipped_item"]
+            if _short or _r.get("stores_landing_after_ad_starts"):
+                decide("ad_calendar",
+                       f"Ad '{_r['item']} {_r['ad']}' ({_r['region'] or _r['division']}, starts {_r['start']}): "
+                       f"{_short} of {_r['stores_in_scope']} ad stores do not get the item on this order; "
+                       f"{_r.get('stores_landing_after_ad_starts', 0)} land after the ad starts",
+                       severity="warning", ad_id=_r["id"])
+    except Exception as _e:                     # never let the report stop a run
+        cur.execute("ROLLBACK TO SAVEPOINT ad_calendar_report")
+        ad_report = {"loaded": False, "error": str(_e)[:200]}
     summary = {
         "engine": ENGINE_VERSION, "spec": "AI Replenishment master spec 2026-11-17",
+        "ad_calendar": ad_report,
         "shipment_forecast": forecast_summary,
         "demand_estimator": {**est_stats, "sources": dict(est_stats["sources"])},
         "tray_limits": tl_summary,
