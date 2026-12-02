@@ -4208,7 +4208,10 @@ function xRenderResults(){
     baseFoot='actual sales, week ending '+xDate(so.baseline_week_ending)+' ('+xN(so.baseline_units)+' units)';
     if(so.baseline_is_forecast){var bf=Math.round((so.baseline_factor-1)*1000)/10;
       baseFoot='forecast for next week: last week sold '+xUsd(so.last_week_actual)+', '+(bf>0?'+':'')+bf+'% from '+so.baseline_method;}
-    incFoot=xUsd(so.plan_wholesale)+' shipped &times; '+Math.round(so.sell_through_pct*100)+'% sold over '+so.sell_through_weeks+' weeks';}
+    incFoot=xUsd(so.plan_wholesale)+' shipped &times; '+Math.round(so.sell_through_pct*100)+'% sold over '+so.sell_through_weeks+' weeks';
+    if(so.method==='bottom_up'&&so.bottom_up){var bu=so.bottom_up;
+      baseFoot='each store and product at its own weekly rate, from stock already there or arriving, in the first week after delivery. Last week actually sold '+xUsd(so.last_week_actual);
+      incFoot='what this order adds that week; '+xUsd(bu.added_35_days)+' in 35 days = '+Math.round((bu.added_35_day_sellthrough||0)*100)+'% of the '+xUsd(bu.order_value)+' shipped';}}
   var scale=Math.max(exp,min)*1.1||1;
   h+='<div class="xpanel"><div class="xph"><h2>Weekly sales objective</h2><span class="sub">Weekly sales at wholesale: what we sell with no new inventory, what this plan adds in a week, and the two together.</span><span class="act"><span class="xsrc">Sec 2 &middot; objective</span></span></div>'+
     '<div class="xobj">'+xTile('Baseline, no new inventory',xUsd(base),baseFoot)+

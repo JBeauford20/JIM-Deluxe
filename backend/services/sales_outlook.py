@@ -103,7 +103,18 @@ def compute(cur, summary: dict) -> dict | None:
     goal = float(o.get("minimum_weekly_retail") or 0)
     growth = _setting(cur, "weekly_growth_objective", DEFAULT_GROWTH)
     expected = baseline + added
+    # Bottom-up (Jason 12/02): when the run carries the store x SKU projection, the tile shows it.
+    # The older figure (last week's sales x trend + a share of the order) stays as a cross-check.
+    bu = o.get("bottom_up") or None
+    legacy = {"baseline": round(baseline), "added": round(added), "expected": round(expected)}
+    method = "last_week_plus_share"
+    if bu and bu.get("first_week"):
+        method = "bottom_up"                       # the first full week after the order lands
+        baseline = float(bu["first_week_without_order"])
+        added = float(bu["first_week"]) - baseline
+        expected = float(bu["first_week"])
     return {
+        "method": method, "legacy": legacy, "bottom_up": ({k: v for k, v in bu.items() if k != "by_store"} if bu else None),
         "baseline": round(baseline), "baseline_units": int(wk["units"] or 0),
         "last_week_actual": round(last_week), "baseline_is_forecast": True,
         "baseline_factor": round(fc["factor"], 4), "baseline_trend_factor": fc["trend"],

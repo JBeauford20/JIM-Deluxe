@@ -1770,6 +1770,61 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         log(f"New placements: {newp['lines']:,} store x SKU lines at {newp['stores']:,} {'/'.join(sorted(pot_grades))} "
             f"stores across {newp['skus']} products with stock beyond proven need "
             f"({newp['accessory_lines']:,} Climb-itt accessory lines)")
+    # BEST-WEEKS RATE (Josh 12/02: "what if we compare to their largest sales weeks"). For stores of
+    # the listed grades, demand is sized on what the store has proven it can sell: the average of
+    # its best N weeks of the last 56 (all routine product, Mother's Day week and the week before
+    # left out). When that is above the store's summed forecast, every plannable line is scaled by
+    # the same factor (capped). Each line keeps its own rate (fc_before_focus) for the bottom-up
+    # sales projection, and every cart still has to pass the sell-through test.
+    _bw_grades = {str(g).strip() for g in (S.get("best_weeks_rate_grades") or []) if str(g).strip()}
+    bestwk = {"grades": sorted(_bw_grades), "weeks": int(float(S.get("best_weeks_rate_weeks", 8) or 8)),
+              "max_multiplier": float(S.get("best_weeks_rate_max_multiplier", 2.5) or 1),
+              "stores_scaled": 0, "stores_checked": 0, "median_multiplier": None}
+    if _bw_grades:
+        _bst = [sid for sid, s_ in stores.items() if s_.get("volume_code") in _bw_grades]
+        _md = []
+        for _y in (anchor.year - 1, anchor.year):
+            _d = date(_y, 5, 1)
+            _d += timedelta(days=(6 - _d.weekday()) % 7 + 7)          # second Sunday of May
+            _md += [_d - timedelta(days=6), _d - timedelta(days=13)]  # its week and the week before
+        cur.execute("""SELECT sa.store_id, date_trunc('week', sa.sale_date)::date AS wk, sa.sku_id,
+                              SUM(sa.units_sold)::float AS u
+                       FROM sales sa
+                       WHERE sa.store_id = ANY(%s) AND sa.sale_date > %s::date - 392 AND sa.sale_date <= %s
+                       GROUP BY 1, 2, 3""", (_bst, anchor, anchor))
+        _wk = defaultdict(lambda: defaultdict(float))
+        for r_ in cur.fetchall():
+            if (sku_info.get(r_["sku_id"]) or {}).get("family") in excluded_fams or r_["wk"] in _md:
+                continue
+            _wk[r_["store_id"]][r_["wk"]] += r_["u"] or 0.0
+        _bl = defaultdict(list)
+        for (_st, _sk), _l in lines.items():
+            if _st in _wk and _l["plannable"] and not _l.get("directed_trays") and _l["fc"] > 0:
+                _bl[_st].append(_l)
+        _mm = []
+        for _st, _ls in _bl.items():
+            _v = sorted(_wk[_st].values(), reverse=True)
+            if len(_v) < 2 * bestwk["weeks"]:
+                continue
+            bestwk["stores_checked"] += 1
+            _best = sum(_v[:bestwk["weeks"]]) / bestwk["weeks"]
+            _fc = sum(_l["fc"] for _l in _ls)
+            _mult = min(bestwk["max_multiplier"], _best / _fc) if _fc > 0 else 1.0
+            if _mult <= 1.02:
+                continue
+            for _l in _ls:
+                _l.setdefault("fc_before_focus", _l["fc"])
+                _l["fc"] = _l["fc"] * _mult
+                _l["best_weeks_multiplier"] = round(_mult, 2)
+                _l["method"] = f"{_l['method']} × best {bestwk['weeks']} weeks {_mult:.2f}x"
+                size_line(_l)
+            bestwk["stores_scaled"] += 1
+            _mm.append(_mult)
+        if _mm:
+            bestwk["median_multiplier"] = round(sorted(_mm)[len(_mm) // 2], 2)
+        log(f"Best-weeks rate ({'/'.join(bestwk['grades'])}, best {bestwk['weeks']} weeks): "
+            f"{bestwk['stores_scaled']:,} of {bestwk['stores_checked']:,} stores sized up, median "
+            f"{bestwk['median_multiplier']}x (cap {bestwk['max_multiplier']:g}x)")
     # MERCHANT FOCUS (Josh 12/01: Arnie Sherman asked for inventory; "focus on his best stores,
     # around 50-60 of the best, 2 carts each"). For each merchant in focus_merchant_stores, the
     # N stores with the most forecast weekly sales are focus stores: their demand is scaled up
@@ -1812,8 +1867,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         _tgt_sh = focus["carts_per_store"] * CART_SHELVES
         for _st in sorted(focus_stores):
             _ls = [_l for _l in _by_st[_st] if _l["plannable"] and not _l.get("directed_trays")]
+            _f0 = {id(_l): _l["fc"] for _l in _ls}
             for _l in _ls:
-                _l["fc_before_focus"] = _l["fc"]
+                _l.setdefault("fc_before_focus", _l["fc"])
             _mult = 1.0
             for _it in range(6):
                 _sh = sum(_l["trays"] / max(1, int((pack.get(_l["sku_id"]) or {}).get("trays_per_shelf") or 1))
@@ -1822,7 +1878,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     break
                 _mult = min(focus["max_multiplier"], _mult * max(1.15, _tgt_sh / max(_sh, 0.25)))
                 for _l in _ls:
-                    _l["fc"] = _l["fc_before_focus"] * _mult
+                    _l["fc"] = _f0[id(_l)] * _mult
                     size_line(_l)
             if _mult > 1.0:
                 for _l in _ls:
@@ -4234,7 +4290,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # Soft minimum (Josh 12/01, as in Jason's Week 50 order): a store that cannot reach its
     # minimum still ships the full carts it can fill. Strict = its routine order waits a week.
     _stop_strict = str(S.get("min_carts_per_stop_strict", False)).lower() in ("true", "1", "yes")
-    stopmin = {"min": min_stop, "min_by_grade": _msg, "strict": _stop_strict, "stores_shipped_under_minimum": 0,
+    # Josh 12/02: "lock AA and A at two carts per store until they are good to receive an order":
+    # for these grades the minimum is strict even when the soft minimum is on for everyone else.
+    _strict_grades = {str(g).strip() for g in (S.get("min_carts_per_stop_strict_grades") or []) if str(g).strip()}
+    stopmin = {"min": min_stop, "min_by_grade": _msg, "strict": _stop_strict,
+               "strict_grades": sorted(_strict_grades), "stores_shipped_under_minimum": 0,
                "wholesale_shipped_under_minimum": 0.0,
                "enabled": stop_rule == "minimum" and max(list(_msg.values()) or [min_stop]) >= 2,
                "stores_under": 0, "stores_rebuilt": 0,
@@ -4310,6 +4370,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             ls_ = _sc_lines.get(st_) or (orders.get(st_) or {}).get("lines") or []
             return max((x.get("priority", 0) for x in ls_), default=0)
 
+        _screen_why = {}
+
         def _build_plan(st_id, target, seed=None):
             """What a build for `target` carts in total starts from: (lines, caps, base estimator
             state of the store's protected non-variety lines, k = carts the estimator must fill,
@@ -4335,6 +4397,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             for p, v in _cc_state(ls, lambda l: caps[id(l)]).items():
                 allst.setdefault(p, [0] + list(v[1:]))[0] += v[0]
             screen = bool(ls) and k > 0 and SR.top_k_full(_cc_cart_fills(allst, True), k, min_cart_fill)
+            if ls and k > 0 and not screen:
+                # which one is short: the store's own demand (caps before stock) or the free stock
+                _dst = {p: list(v) for p, v in base.items()}
+                for p, v in _cc_state(ls, lambda l: max(_sc_cap(l), seed.get(id(l), 0))).items():
+                    _dst.setdefault(p, [0] + list(v[1:]))[0] += v[0]
+                _screen_why[st_id] = ("free_stock_cannot_fill" if SR.top_k_full(_cc_cart_fills(_dst, True), k, min_cart_fill)
+                                      else "demand_cannot_fill")
             return ls, caps, base, k, screen
 
         def _snapshot(st_id, ls):
@@ -4393,7 +4462,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             if k <= 0:
                 return True, {"carts": 0, "units": 0, "wholesale": 0.0, "tried": False, "k": k}
             if not screen:
-                return False, {"why": "free_stock_cannot_fill", "tried": False}
+                return False, {"why": _screen_why.get(st_id, "free_stock_cannot_fill"), "tried": False}
             got = defaultdict(int)
             state = {p: list(v) for p, v in base.items()}
             for l in ls:                          # the store's own earlier order first, if kept
@@ -4615,12 +4684,28 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         # rebuild best stores first. Stores at or above the minimum are never reduced.
         if stopmin["enabled"]:
             under, _before = [], {}
+            # STRICT GRADES FIRST (Josh 12/02, after the dry run held 97 AA / A stores for lack of
+            # free stock while C / D stores kept theirs): when a strict grade is under its minimum,
+            # the single-cart stores of the other grades hand their routine trays back too. The
+            # strict grades then build their demand-backed minimum from the whole pool, and the
+            # others rebuild their own earlier order from what is left.
+            _makeway = set()
+            _first_on = bool(_strict_grades) and str(S.get("strict_grades_served_first", False)).lower() not in ("false", "0", "no")
+            _strict_under = _first_on and any(
+                0 < len(o_["carts"]) < min_stop_of(st_) and store_cadence(st_)[0] in _strict_grades
+                for st_, o_ in orders.items())
             for st_id in sorted(orders):
                 o_ = orders[st_id]
                 n_c = len(o_["carts"])
                 min_stop = min_stop_of(st_id)
-                if n_c == 0 or n_c >= min_stop:
+                if n_c == 0:
                     continue
+                _way = False
+                if n_c >= min_stop:
+                    if not (_strict_under and n_c == 1 and st_id not in focus_stores
+                            and store_cadence(st_id)[0] not in _strict_grades):
+                        continue
+                    _way = True
                 by = {l["sku_id"]: l for l in o_["lines"]}
                 if not any(_is_routine(l) and l.get("alloc_trays", 0) > 0 for l in o_["lines"]):
                     continue                     # directed / pre-built only: approved, ships as is
@@ -4636,8 +4721,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     stopmin["capacity_exceptions"] += 1
                     continue
                 under.append(st_id)
+                if _way:
+                    _makeway.add(st_id)
                 _before[st_id] = (n_c, sum(c["wholesale_value"] for c in o_["carts"] if _cart_has_routine(c, by)))
-            stopmin["stores_under"] = len(under)
+            stopmin["stores_under"] = len(under) - len(_makeway)
+            stopmin["made_way"] = {"stores": len(_makeway), "kept": 0, "lost": 0, "wholesale_lost": 0.0}
             _held_u = {}
             for st_id in under:                   # 1) every under-minimum store's routine trays back
                 _held_u[st_id] = _hand_back_routine(st_id)
@@ -4648,7 +4736,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _extra = [st_ for st_ in _sc_lines if st_ not in _under_set and not _has_routine_cart(st_)
                       and not (stores.get(st_) or {}).get("capacity_carts")]
             _hr, _hg = Counter(), Counter()
-            for st_id in sorted(under + _extra, key=lambda st_: (-_store_prio(st_), st_)):
+            for st_id in sorted(under + _extra, key=lambda st_: (
+                    0 if (_strict_under and store_cadence(st_)[0] in _strict_grades) else 1,
+                    -_store_prio(st_), st_)):
                 min_stop = min_stop_of(st_id)
                 if st_id not in _under_set:
                     _tgt = SR.routine_target(min_stop, _protected_cart_count(st_id))
@@ -4670,6 +4760,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 ok, info = _build_routine_carts(st_id, min_stop, "stop_minimum",
                                                 _seeds.get(st_id) if stopmin["keep_original_order"] else None)
                 n0, wh0 = _before[st_id]
+                if st_id in _makeway:
+                    if ok and info.get("carts"):
+                        stopmin["made_way"]["kept"] += 1
+                        continue
+                    stopmin["made_way"]["lost"] += 1
+                    stopmin["made_way"]["wholesale_lost"] = round(stopmin["made_way"]["wholesale_lost"] + wh0, 2)
                 if ok and info.get("carts"):
                     stopmin["stores_rebuilt"] += 1
                     stopmin["units_rebuilt"] += info["units"]
@@ -4682,7 +4778,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                            f"sell-through {(info.get('sellthrough') or 0):.0%}", store_id=st_id, severity="info",
                            units=info["units"], carts_before=n0, carts_after=len(orders[st_id]["carts"]))
                     continue
-                if not _stop_strict:
+                if not (_stop_strict or store_cadence(st_id)[0] in _strict_grades):
                     # could not reach the minimum: ship the full carts it can fill (its own order first)
                     _why_min = info.get("why")
                     # target = the carts it had: a cart that mixed directed product with its
@@ -5853,6 +5949,49 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         base_units_rev += base * usd(l)
         with_rev += min(wk_dem, l["projected"] + add) * usd(l)
     incr_rev = with_rev - base_units_rev
+    # BOTTOM-UP WEEKLY SALES (Jason 12/02, replaces "60% of the shipment over four weeks"): every
+    # store x SKU sells at its own weekly rate from the day this order lands, capped week by week
+    # by the stock it has (stock at arrival, other inbound when it lands, this order). Rates are
+    # the store's own (never the scaled-up rate of a merchant focus or a top-up). Five weeks = 35
+    # days; "added" = with this order less without it.
+    _BW = 5
+    _bu_w, _bu_o = [0.0] * _BW, [0.0] * _BW
+    _bu_store = defaultdict(lambda: [0.0, 0.0])            # store -> [35-day $ added, order $]
+    for l in lines.values():
+        _r = float(l.get("fc_before_focus") if l.get("fc_before_focus") is not None else l["fc"] or 0)
+        _p = usd(l)
+        if _r <= 0 or not _p:
+            continue
+        _q = ship.get((l["store_id"], l["sku_id"]), {}).get("alloc_units", 0) or 0
+        _later = sorted(l.get("inbound_later") or [])
+        _s0 = l["stock_at_arrival"] if l.get("stock_at_arrival") is not None else l["projected"]
+        _s0 = max(0.0, float(_s0 or 0))
+        _a, _b, _li = _s0, _s0 + _q, 0
+        for _w in range(_BW):
+            while _li < len(_later) and _later[_li][0] < 7 * (_w + 1):
+                _a += _later[_li][1]; _b += _later[_li][1]; _li += 1
+            _sa, _sb = min(_r, _a), min(_r, _b)
+            _a -= _sa; _b -= _sb
+            _bu_o[_w] += _sa * _p; _bu_w[_w] += _sb * _p
+            if _q:
+                _bu_store[l["store_id"]][0] += (_sb - _sa) * _p
+        if _q:
+            _bu_store[l["store_id"]][1] += _q * _p
+    _bu_order = sum(v[1] for v in _bu_store.values())
+    bottom_up = {
+        "weeks": _BW, "basis": "store x SKU weekly rate from the receipt date, capped by stock; wholesale",
+        "with_order_by_week": [round(x) for x in _bu_w], "without_order_by_week": [round(x) for x in _bu_o],
+        "first_week": round(_bu_w[0]), "first_week_without_order": round(_bu_o[0]),
+        "added_first_week": round(_bu_w[0] - _bu_o[0]),
+        "average_week": round(sum(_bu_w) / _BW), "average_week_without_order": round(sum(_bu_o) / _BW),
+        "added_35_days": round(sum(_bu_w) - sum(_bu_o)), "order_value": round(_bu_order),
+        "added_35_day_sellthrough": round((sum(_bu_w) - sum(_bu_o)) / _bu_order, 4) if _bu_order else None,
+        "by_store": {int(k): [round(v[0]), round(v[1])] for k, v in _bu_store.items()},
+    }
+    log(f"Bottom-up weekly sales: week 1 ${bottom_up['first_week']:,} (${bottom_up['first_week_without_order']:,} "
+        f"without this order) · 5-week average ${bottom_up['average_week']:,} · this order adds "
+        f"${bottom_up['added_35_days']:,} in 35 days = {(bottom_up['added_35_day_sellthrough'] or 0):.1%} of "
+        f"its ${bottom_up['order_value']:,}")
     lost_unavail = sum(l.get("short_units", 0) * usd(l) / l["cover_wk"] for l in ship.values())
     lost_held = sum(lines[k]["trays"] * lines[k]["upt"] * usd(lines[k]) / lines[k]["cover_wk"] for k in held)
     edi_risk = sum(l["fc"] * usd(l) for l in lines.values() if l["store_id"] in edi_gap)
@@ -6287,6 +6426,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "on_the_road": road,
         "new_placements": newp,
         "merchant_focus": focus,
+        "best_weeks_rate": bestwk,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
         "fill_open_positions": fillpos,
@@ -6319,6 +6459,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             "baseline_weekly_retail": round(base_units_rev),
             "incremental_weekly_retail": round(incr_rev),
             "expected_weekly_retail": round(with_rev),
+            "bottom_up": bottom_up,
             "gap_to_minimum": round(objective - with_rev),
             "unconstrained_weekly_demand_retail": round(demand_rev),
             "lost_unavailable_inventory": round(lost_unavail),

@@ -115,6 +115,16 @@ CATALOG = [
          help="Off (Josh 12/01, as in Jason's Week 50 order): the engine tries to build the minimum for the "
               "grade; a store that cannot reach it still ships the full carts it can fill and is listed as "
               "under its minimum. On: its routine order waits a week."),
+    dict(key="min_carts_per_stop_strict_grades", group="Minimum order and carts",
+         label="Grades that wait when they cannot reach their minimum carts", kind="list", default=[],
+         help="Josh 12/02: stores of these grades (first use: AA, A) never ship under their minimum. When "
+              "demand does not fill the minimum, the routine order waits until it does. Other grades follow "
+              "the setting above. Comma separated; empty = none."),
+    dict(key="strict_grades_served_first", group="Minimum order and carts",
+         label="Serve the waiting grades first", kind="bool", default=False,
+         help="Josh 12/02: when a grade listed above is under its minimum, single-cart stores of the other "
+              "grades hand their product back, the listed grades build their demand-backed minimum first, and "
+              "the others rebuild from what is left. Off: the listed grades build only from stock nobody took."),
     dict(key="test_item_cart_share_by_grade", group="Minimum order and carts",
          label="Share of a cart that may be products new to the store, by grade", kind="grade_pct",
          default={"AA": .40, "A": .40, "B": .30}, min=0, max=1, allow_blank=True,
@@ -143,6 +153,17 @@ CATALOG = [
          kind="list", default=["Dish Garden"],
          help="Josh 12/01: the second cart of a named focus store should carry dish gardens. A product of these "
               "families may take up to one full shelf of free stock on a top-up, also where it is new to the store."),
+    dict(key="best_weeks_rate_grades", group="Demand and goal", label="Grades sized on their best selling weeks",
+         kind="list", default=[],
+         help="Josh 12/02: stores of these grades (first use: AA, A) are sized on the average of their best "
+              "weeks of the last 56 (Mother's Day week and the week before left out) when that is above "
+              "their forecast. Every cart still has to pass the sell-through test. Comma separated; empty = off."),
+    dict(key="best_weeks_rate_weeks", group="Demand and goal", label="Best selling weeks: how many weeks",
+         kind="number", default=8, min=4, max=26,
+         help="The average of this many of the store's best weeks is its sizing rate."),
+    dict(key="best_weeks_rate_max_multiplier", group="Demand and goal",
+         label="Best selling weeks: most a store's demand may be scaled up", kind="number", default=2.5, min=1, max=5,
+         help="A store whose best weeks are further above its forecast than this is capped here."),
     dict(key="focus_carts_per_store", group="Demand and goal", label="Merchant focus: carts per focus store",
          kind="int", default=2, min=1, max=4, help="Carts each focus store is sized toward."),
     dict(key="focus_max_demand_multiplier", group="Demand and goal",
