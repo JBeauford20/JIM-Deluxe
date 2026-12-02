@@ -3594,9 +3594,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                             if q == pid:
                                 continue
                             qcap = max(1, int(pack[sk_]["trays_per_shelf"] or 1))
-                            if sum(x.get("alloc_trays", 0) for x in o["lines"] if x["sku_id"] in pack
-                                   and pack[x["sku_id"]]["profile_id"] == q and not _is_prot_line(x)) % qcap:
+                            if not l.get("seasonal_push") and sum(
+                                    x.get("alloc_trays", 0) for x in o["lines"] if x["sku_id"] in pack
+                                    and pack[x["sku_id"]]["profile_id"] == q and not _is_prot_line(x)) % qcap:
                                 continue                      # q already leaves its own partial shelf
+                            # (a seasonal filler has no shelf of its own, so it may finish a second shelf
+                            # at the same store, up to its tray limit)
                             xc.append((q, l))
                         best = None
                         for q, l in xc:
@@ -5039,7 +5042,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                       and not (stores.get(st_) or {}).get("capacity_carts")]
             _hr, _hg = Counter(), Counter()
             for st_id in sorted(under + _extra, key=lambda st_: (
-                    0 if (_strict_under and store_cadence(st_)[0] in _strict_grades) else 1,
+                    # a store with an approved cart count keeps its place ahead of everyone (found 12/02:
+                    # store 662's approved two carts were rebuilt after the strict grades and came out as one)
+                    0 if (st_ in scn_cart_target or (_strict_under and store_cadence(st_)[0] in _strict_grades)) else 1,
+                    0 if st_ in scn_cart_target else 1,
                     -_store_prio(st_), st_)):
                 min_stop = min_stop_of(st_id)
                 if st_id not in _under_set:
