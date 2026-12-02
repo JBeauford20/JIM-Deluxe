@@ -201,3 +201,96 @@ def standardise(carts, cap, judge, apply=None, compat=None):
             mcount[c["master"]] += 1
         del mcount[m0]
     return moves, mcount
+
+
+def flex_of(c):
+    """The cart's flex shelves (everything that is not a base shelf), as a sorted tuple of builds."""
+    return tuple(sorted(c["shelves"][i] for i in range(len(c["shelves"])) if i not in c["base_idx"]))
+
+
+def fit_flex(c, combo, compat=None):
+    """The cart's shelves with its flex shelves replaced by `combo` (one-to-one: identical build,
+    then same profile set, then compat), or None when the shelves do not line up."""
+    fidx = [i for i in range(len(c["shelves"])) if i not in c["base_idx"]]
+    if len(combo) != len(fidx):
+        return None
+    new, used = list(c["shelves"]), set()
+    for fb in sorted(combo, key=lambda b: (len(shelf_pids(b)), b)):
+        hit = next((i for i in fidx if i not in used and c["shelves"][i] == fb), None)
+        if hit is None:
+            hit = next((i for i in fidx if i not in used and shelf_pids(c["shelves"][i]) == shelf_pids(fb)), None)
+        if hit is None and compat is not None:
+            hit = next((i for i in fidx if i not in used and compat(c["shelves"][i], fb)), None)
+        if hit is None:
+            return None
+        used.add(hit)
+        new[hit] = fb
+    return new
+
+
+def cap_flex(carts, cap, judge, apply=None, compat=None):
+    """At most `cap` flex-shelf combinations per master, where the stores can take it. Per master
+    over the cap: the kept combinations are chosen greedily by how many of the master's carts
+    could carry them (judge, on the stores as they stand); every other cart moves to the kept
+    combination that scores best for its store. A cart no kept combination qualifies for keeps
+    its own flex shelves (never dropped), so a master can stay over the cap; that is reported.
+    Returns (moves [(cart, old_shelves, new_shelves)], stats)."""
+    apply = apply or (lambda c, old, new: None)
+    by_m = defaultdict(list)
+    for c in carts:
+        by_m[c["master"]].append(c)
+    moves = []
+    stats = {"cap": cap, "masters_over_before": 0, "masters_over_after": 0, "carts_moved": 0,
+             "carts_left_off_list": 0, "combos_before": 0, "combos_after": 0,
+             "shape_mismatch_checks": 0, "checks": 0}
+    for m, cs in sorted(by_m.items(), key=lambda kv: (-len(kv[1]), str(kv[0]))):
+        combos = Counter(flex_of(c) for c in cs)
+        stats["combos_before"] += len(combos)
+        if len(combos) <= cap:
+            stats["combos_after"] += len(combos)
+            continue
+        stats["masters_over_before"] += 1
+        can = {}                                   # which carts could carry which combination
+        for k in combos:
+            ok = set()
+            for i, c in enumerate(cs):
+                if flex_of(c) == k:
+                    ok.add(i)
+                    continue
+                new = fit_flex(c, k, compat)
+                stats["checks"] += 1
+                stats["shape_mismatch_checks"] += new is None
+                if new is not None and judge(c, new) is not None:
+                    ok.add(i)
+            can[k] = ok
+        kept, covered = [], set()
+        while len(kept) < cap:
+            k = max((k for k in combos if k not in kept),
+                    key=lambda k: (len(can[k] - covered), combos[k], str(k)), default=None)
+            if k is None:
+                break
+            kept.append(k)
+            covered |= can[k]
+        for c in cs:
+            if flex_of(c) in kept:
+                continue
+            best = None
+            for k in kept:
+                new = fit_flex(c, k, compat)
+                if new is None:
+                    continue
+                sc = judge(c, new)
+                if sc is not None and (best is None or (sc, combos[k]) > best[0]):
+                    best = ((sc, combos[k]), new)
+            if best is None:
+                stats["carts_left_off_list"] += 1
+                continue
+            old = list(c["shelves"])
+            apply(c, old, best[1])
+            c["shelves"] = best[1]
+            moves.append((c, old, best[1]))
+            stats["carts_moved"] += 1
+        after = len({flex_of(c) for c in cs})
+        stats["combos_after"] += after
+        stats["masters_over_after"] += after > cap
+    return moves, stats

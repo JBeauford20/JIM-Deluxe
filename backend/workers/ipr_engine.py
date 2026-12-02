@@ -5705,9 +5705,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             def _compat(s_, mb):
                 return _rung(s_) == _rung(mb) and ("box17" in MF.shelf_pids(s_)) == ("box17" in MF.shelf_pids(mb))
 
+            _jwhy = Counter()                       # why a proposed cart change was refused
+
             def _judge(c, new):
                 cnt = Counter(pid for b in new for pid in MF.shelf_pids(b))
                 if any(k > _pmax[pid] for pid, k in cnt.items()):
+                    _jwhy["too many shelves of one tray type"] += 1
                     return None
                 st_id = c["store"]
                 deny = store_deny.get(st_id, NO_DENY)
@@ -5716,9 +5719,15 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     q2[sk] += t
                     if t > 0:
                         l = _elig[st_id].get(sk)
-                        if l is None or t * l["upt"] > pools.left(sk, deny):
+                        if l is None:
+                            _jwhy["store does not sell a product on it"] += 1
+                            return None
+                        if t * l["upt"] > pools.left(sk, deny):
+                            _jwhy["not enough free stock"] += 1
                             return None
                 v = _eval_q(st_id, q2)
+                if v is None:
+                    _jwhy["tray limit or sell-through"] += 1
                 return None if v is None else v - _val[st_id]
 
             def _apply(c, old, new):
@@ -5741,6 +5750,18 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
 
             _units_net = [0]
             _moves, _mcount = MF.standardise(_mcarts, K, _judge, _apply, _compat)
+            # FLEX CAP (Josh 12/02: "as few unique carts as possible at the program level"). With
+            # flex_cap_per_master > 0, each master keeps at most that many flex-shelf combinations
+            # where the stores can take it: a cart on another combination moves to the kept one
+            # that sells best at its store (same checks as a master move: the store sells every
+            # product, tray limits, supply, blended sell-through). No cart is dropped.
+            _fcap = int(S.get("flex_cap_per_master", 0) or 0)
+            _flexcap = None
+            if _fcap > 0:
+                _jwhy.clear()
+                _fm2, _flexcap = MF.cap_flex(_mcarts, _fcap, _judge, _apply, _compat)
+                _flexcap["refused_by_reason"] = dict(_jwhy.most_common())
+                _moves += _fm2
             alloc_units_total += _units_net[0]
             # commit the store lines and rebuild the routine carts from their shelves
             _chg = {"units_added": 0, "units_removed": 0, "stores": set(), "wholesale_delta": 0.0}
@@ -5808,7 +5829,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     _flex_combos[c["master_id"]].add(tuple(sorted(
                         tuple(sorted((x[1], x[2]) for x in c["contents"] if x[0] == p)) for p in c["flex_shelves"])))
             _mx_flex = int(S.get("max_flex_combos_per_master", 0) or 0)
-            _lim = _mx_flex or 4
+            _lim = _fcap or _mx_flex or 4
             _over = {m for m, v in _flex_combos.items() if len(v) > _lim}
             _shared = sum(n for n in _all_m.values() if n > 1)
             _ncarts = sum(_all_m.values())
@@ -5839,7 +5860,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 wholesale_delta=round(_chg["wholesale_delta"], 2), unproven_units=0, unproven_stores=0,
                 routine_carts_after=len(_routine_after),
                 routine_wholesale_after=round(sum(c["wholesale_value"] for c in _routine_after), 2),
-                carts_dropped_no_menu_cart=0, master_list=_master_rows)
+                carts_dropped_no_menu_cart=0, master_list=_master_rows, flex_cap=_flexcap)
+            if _flexcap:
+                log(f"Flex cap {_fcap} per master: {_flexcap['carts_moved']:,} carts moved to a kept flex combination · "
+                    f"{_flexcap['carts_left_off_list']:,} kept their own (no kept combination qualified) · flex "
+                    f"combinations {_flexcap['combos_before']:,} -> {_flexcap['combos_after']:,} · masters over the cap "
+                    f"{_flexcap['masters_over_before']} -> {_flexcap['masters_over_after']}")
             log(f"Cart masters: {_regroup_masters} routine masters after regroup -> {len(_all_m)} masters in all "
                 f"(max {max_cfg}) · {len(_moves)} carts moved onto a kept master (+{_chg['units_added']:,}u / "
                 f"-{_chg['units_removed']:,}u at {len(_chg['stores'])} stores, ${_chg['wholesale_delta']:+,.0f}) · "

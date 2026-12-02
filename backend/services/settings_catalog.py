@@ -212,6 +212,13 @@ CATALOG = [
          label="Most flex-shelf combinations per master (0 = no limit, reported at 4)", kind="int", default=0,
          min=0, max=50, help="Jason's recommendation is 4. Reported on the release scorecard; enforced as a "
                              "scorecard check only when set above 0."),
+    dict(key="flex_cap_per_master", group="Minimum order and carts",
+         label="Flex-shelf combinations kept per master (0 = no cap)", kind="int", default=0, min=0, max=50,
+         help="Josh 12/02: fewer unique carts for the build team. Each master keeps at most this many "
+              "flex-shelf combinations where the stores can take it; a cart on another combination moves to "
+              "the kept one that sells best at its store (the store must sell every product, tray limits, "
+              "supply and the cart sell-through target all hold). No cart is dropped: a cart nothing fits "
+              "keeps its own flex shelves and is reported."),
     dict(key="max_cart_configs", group="Minimum order and carts",
          label="Most cart configurations per week (masters in master + flex mode)", kind="int", default=50, min=0, max=500,
          help="Leadership 11/25: the pack team builds carts from named kits. The engine picks a weekly menu of "
