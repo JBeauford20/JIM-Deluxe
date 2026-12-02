@@ -164,6 +164,12 @@ CATALOG = [
     dict(key="best_weeks_rate_max_multiplier", group="Demand and goal",
          label="Best selling weeks: most a store's demand may be scaled up", kind="number", default=2.5, min=1, max=5,
          help="A store whose best weeks are further above its forecast than this is capped here."),
+    dict(key="seasonal_push_skus", group="Demand and goal", label="Seasonal push: SKUs and trays per store",
+         kind="map_int", default={},
+         help="Josh 12/02 (holiday Snowman, SKU 1014628066): each SKU listed is a filler. When a store's "
+              "shelf is part-filled and its own products cannot finish it, up to this many trays of the SKU "
+              "finish the shelf instead of the shelf being cut, until the stock is gone. Works even when the "
+              "family is left out of routine orders. Empty = off."),
     dict(key="focus_carts_per_store", group="Demand and goal", label="Merchant focus: carts per focus store",
          kind="int", default=2, min=1, max=4, help="Carts each focus store is sized toward."),
     dict(key="focus_max_demand_multiplier", group="Demand and goal",

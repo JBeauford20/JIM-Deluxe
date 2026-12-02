@@ -88,6 +88,7 @@ OFF_SEASON_MONTHS = {9, 10, 11, 12, 1, 2}
 DEFAULT_CADENCE_BUFFER_WEEKS = 1
 SETTINGS_OVERRIDE = {}           # preview-only what-if overrides of ipr_settings (scenario analysis)
 STORE_OVERRIDES = {}             # preview-only {store_id: {col: value}} (e.g. a store master not yet loaded)
+AVAIL_MOVES = []                 # preview-only availability what-ifs; never written
 SCENARIO_OVERRIDES = []          # preview-only extra directives (what-if / tests); never written
 DIRECTED_MAX_SHELVES = 10        # ceiling on one directed shipment per store (setting directed_max_shelves)
 # Weekly DTS feeds repeat delivery rows from other weeks (25.5K duplicate units found 2026-11-20;
@@ -397,6 +398,20 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                    FROM availability_lines al WHERE al.batch_id = %s ORDER BY al.sku_id, al.id""",
                 (batch_id,))
     avail_rows = cur.fetchall()
+    if preview and AVAIL_MOVES:
+        # PREVIEW ONLY what-if: move units of availability from one SKU to another (never written)
+        avail_rows = [dict(r) for r in avail_rows]
+        for _i, _mv in enumerate(AVAIL_MOVES):
+            _left = int(_mv["units"])
+            for r in sorted((r for r in avail_rows if r["sku_id"] == _mv["from_sku"]),
+                            key=lambda r: -int(r["units_available"] or 0)):
+                _t = min(_left, int(r["units_available"] or 0))
+                r["units_available"] = int(r["units_available"] or 0) - _t
+                _left -= _t
+            avail_rows.append({"id": None, "sku_id": _mv["to_sku"], "units_available": int(_mv["units"]) - _left,
+                               "code_level": "1M", "hard_good_type": None, "plant_id": _mv.get("plant_id"),
+                               "grade": _mv.get("grade", 2)})
+            log(f"PREVIEW what-if: {int(_mv['units']) - _left:,}u moved from SKU {_mv['from_sku']} to {_mv['to_sku']}")
     # NO 9CM CERAMIC POTS (Josh 2026-12-01: "there are none of the hard goods left in the
     # greenhouse, so even though items may say Ceramics it has to be Littles"). With
     # dual_use_conversion = all, every bare-plant (1M) line on the 9cm Ceramic SKU, whether its
@@ -494,6 +509,15 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     excluded_skus = {str(x) for x in (S.get("excluded_skus") if S.get("excluded_skus") is not None
                                       else [1015443116])}       # Climb-itt Plank (Jason 11/25)
     excluded_fams = set(S.get("excluded_families") or [])   # e.g. Seasonal/Holiday: not routine replenishment
+    # SEASONAL PUSH (Josh 12/02: "get the rest of the Holiday stuff out"): SKUs listed here ship one
+    # (or N) trays to stores that are ordering anyway, best sellers of the SKU last season first,
+    # until the stock is gone. They are planned even when their family is excluded from routine.
+    _push_cfg = {}
+    for _k, _v in (S.get("seasonal_push_skus") or {}).items():
+        try:
+            _push_cfg[int(str(_k).strip())] = max(1, int(float(_v or 1)))
+        except ValueError:
+            pass
     plannable = set()
     for sku_id in supply:
         info, pk = sku_info.get(sku_id), pack.get(sku_id)
@@ -502,7 +526,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         elif str(sku_id) in excluded_skus:
             decide("validation", "SKU excluded from routine replenishment by setting excluded_skus "
                                  "(Jason's Week 49 brief: no Climb-itt Plank)", sku_id=sku_id, severity="info")
-        elif (info["ipr_family"] or "Unmapped") in excluded_fams:
+        elif (info["ipr_family"] or "Unmapped") in excluded_fams and sku_id not in _push_cfg:
             decide("validation", f"{info['ipr_family']} is excluded from routine replenishment (seasonal "
                                  f"programs ship through Promotions)", sku_id=sku_id, severity="info")
         elif not pk or not pk["units_per_tray"] or not pk["trays_per_shelf"]:
@@ -1838,6 +1862,61 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         log(f"Best-weeks rate ({'/'.join(bestwk['grades'])}, best {bestwk['weeks']} weeks): "
             f"{bestwk['stores_scaled']:,} of {bestwk['stores_checked']:,} stores sized up, median "
             f"{bestwk['median_multiplier']}x (cap {bestwk['max_multiplier']:g}x)")
+    spush = {"skus": {str(k): v for k, v in _push_cfg.items()}, "lines": 0, "stores": 0,
+             "trays_placed": 0, "units_placed": 0, "stores_placed": 0}
+    if _push_cfg:
+        # demand basis: what the store sells of the whole seasonal family this season (the pushed SKU
+        # itself may not have reached stores yet), last 4 weeks
+        _hol = [sk for sk, i_ in sku_info.items()
+                if (i_.get("family") or "") == "Holiday" or i_.get("is_holiday")
+                or "holiday" in (i_.get("description") or "").lower()]
+        cur.execute("""SELECT store_id, SUM(units_sold)::float / 4.0 AS wk FROM sales
+                       WHERE sku_id = ANY(%s) AND sale_date > %s::date - 28 AND sale_date <= %s GROUP BY 1""",
+                    (_hol, anchor, anchor))
+        _hrate = {r_["store_id"]: r_["wk"] or 0.0 for r_ in cur.fetchall()}
+        _sells = {_st for (_st, _sk), _l in lines.items() if _l["plannable"] and _l["fc"] > 0}
+        _ps = set()
+        for _sk, _tr in sorted(_push_cfg.items()):
+            if _sk not in pack or _sk not in plannable or supply.get(_sk, 0) <= 0:
+                decide("validation", "Seasonal push SKU has no stock or no packing set-up: not pushed", sku_id=_sk,
+                       severity="warning")
+                continue
+            _i = sku_info[_sk]
+            _fam = _i.get("ipr_family") or "Unmapped"
+            _upt = int(pack[_sk].get("units_per_tray") or 1)
+            _p, _psrc = price(_sk)
+            for _st in sorted(_sells):
+                if (_st, _sk) in lines:
+                    continue
+                _s = stores.get(_st) or {}
+                _rule, _asst = store_rule.get(_st), _s.get("approved_assortment")
+                if isinstance(_asst, (list, tuple)) and _asst and _fam not in _asst:
+                    continue
+                if _rule and not store_rules.sku_allowed(_rule, _i, directed=False)[0]:
+                    continue
+                # Josh 12/02: "use all of it, push them to fill carts, I do not care about the holiday
+                # demand at this point": the rate is set so every allowed tray counts as selling
+                _fc = max(2.0 * _tr * _upt / 5.0, 0.3 * _hrate.get(_st, 0.0))
+                nl = dict(
+                    store_id=_st, sku_id=_sk, family=_fam, fc=_fc,
+                    method=f"seasonal filler: finishes a part-filled shelf (store sells "
+                           f"{_hrate.get(_st, 0.0):.1f} holiday units a week this season)",
+                    r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="seasonal filler",
+                    oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=0.0, cover_days=0.0,
+                    risk="Unknown", need=0.0, upt=_upt, trays=0, cap_note=None,
+                    price=_p, price_src=_psrc, last_del=None, sales13=0.0, cohort=0.0, stock_at_arrival=None,
+                    inbound_later=[], lost_before_arrival=0.0, old_projected=0.0, plannable=True, oh_conflict=None,
+                    fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None), accessory=is_accessory(_sk),
+                    acc_hist=False, best_lot=None, demand_estimate=None, stockout_recovery=None, potential=True,
+                    seasonal_push=True, priority=0.0, sku_fit=0)
+                size_line(nl)                       # coverage fields; it gets no trays of its own
+                nl["trays"], nl["need"], nl["tray_cap"] = 0, 0.0, _tr
+                lines[(_st, _sk)] = nl
+                spush["lines"] += 1
+                _ps.add(_st)
+        spush["stores"] = len(_ps)
+        log(f"Seasonal filler: {spush['lines']:,} store x SKU lines at {spush['stores']:,} stores for SKUs "
+            f"{sorted(_push_cfg)} (used only to finish part-filled shelves, up to the trays set per store)")
     # MERCHANT FOCUS (Josh 12/01: Arnie Sherman asked for inventory; "focus on his best stores,
     # around 50-60 of the best, 2 carts each"). For each merchant in focus_merchant_stores, the
     # N stores with the most forecast weekly sales are focus stores: their demand is scaled up
@@ -3236,6 +3315,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     fullsh = {"enabled": str(S.get("require_full_shelves", True)).lower() not in ("false", "0", "no"),
               "stores": 0, "shelves_completed": 0, "trays_added": 0, "shelves_cut": 0, "trays_cut": 0,
               "units_added": 0, "units_cut": 0, "stores_routine_pushed": 0}
+    _FILL_SKIP = {"fc_before_focus", "focus_multiplier", "best_weeks_multiplier", "forecast", "shelf_cut_trays",
+                  "shelf_completion_trays", "deferred_units", "short_units", "directed_trays", "directed_adj",
+                  "variety_codes", "alloc_in_pool", "master_flex_trays_before", "demand_estimate", "best_lot",
+                  "stockout_recovery", "cc_candidate", "reactivation", "oh_conflict"}
+
     def _full_shelves_pass(stage, only=None):
         """Every-shelf-full pass (complete partial shelves, else cut; push stores whose routine
         order then fills no cart). Runs before the partial-cart trim and again after config merge."""
@@ -3317,7 +3401,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                         adds = defaultdict(int)
                         _base = [(pid, rem)]
                         xc = []
-                        for (st_, sk_), l in ship.items():
+                        _fill = [((store_id, sk_), lines[(store_id, sk_)]) for sk_ in _push_cfg
+                                 if (store_id, sk_) in lines and (store_id, sk_) not in ship
+                                 and lines[(store_id, sk_)].get("seasonal_push")]
+                        for (st_, sk_), l in list(ship.items()) + _fill:
                             if (st_ != store_id or sk_ not in pack or not l.get("plannable") or _is_prot_line(l)
                                     or l.get("oh_conflict") or l.get("conf") == "UNUSABLE" or l["fc"] <= 0
                                     or l["family"] in H2O_TERR_FAMILIES):
@@ -3367,6 +3454,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                             l["shelf_completion_trays"] = l.get("shelf_completion_trays", 0) + a
                             if l not in o["lines"]:
                                 o["lines"].append(l)
+                            if l.get("seasonal_push"):
+                                # a filler line joins the order here: it takes the store-level fields
+                                # (grade, coverage, ...) of the line whose shelf it finishes
+                                for _k, _v in plines[0].items():
+                                    if _k not in l and _k not in _FILL_SKIP:
+                                        l[_k] = _v
+                                ship[(store_id, l["sku_id"])] = l
+                                l["trays"] = l["alloc_trays"]
                             alloc_units_total += u
                             fullsh["units_added"] += u
                         fullsh["trays_added"] += need
@@ -6478,6 +6573,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "on_the_road": road,
         "new_placements": newp,
         "merchant_focus": focus,
+        "seasonal_push": {**spush,
+                          "trays_placed": sum(l.get("alloc_trays", 0) or 0 for l in lines.values() if l.get("seasonal_push")),
+                          "units_placed": sum(l.get("alloc_units", 0) or 0 for l in lines.values() if l.get("seasonal_push")),
+                          "stores_placed": sum(1 for l in lines.values()
+                                               if l.get("seasonal_push") and (l.get("alloc_units", 0) or 0) > 0)},
         "best_weeks_rate": bestwk,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
