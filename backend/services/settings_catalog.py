@@ -164,6 +164,21 @@ CATALOG = [
     dict(key="best_weeks_rate_max_multiplier", group="Demand and goal",
          label="Best selling weeks: most a store's demand may be scaled up", kind="number", default=2.5, min=1, max=5,
          help="A store whose best weeks are further above its forecast than this is capped here."),
+    dict(key="stocked_rate_grades", group="Demand and goal", label="Grades sized on what they sold when stocked",
+         kind="list", default=[],
+         help="Jason 12/02: for stores of these grades each product is sized on the average of its best "
+              "weeks at that store in the last 56 (Mother's Day week and the week before left out). Products "
+              "the store sold when stocked but has not sold in the last 13 weeks get a line too. Tray limits, "
+              "store rules and the cart sell-through test still apply. Comma separated; empty = off."),
+    dict(key="stocked_rate_weeks", group="Demand and goal", label="Sold when stocked: how many best weeks",
+         kind="number", default=8, min=4, max=26,
+         help="The average of this many of the product's best weeks at the store is its rate."),
+    dict(key="stocked_rate_min_selling_weeks", group="Demand and goal",
+         label="Sold when stocked: selling weeks needed", kind="number", default=4, min=1, max=26,
+         help="A product needs at least this many selling weeks at the store in the last 56 to count."),
+    dict(key="stocked_rate_max_multiplier", group="Demand and goal",
+         label="Sold when stocked: most a product's rate may be lifted", kind="number", default=2.5, min=1, max=5,
+         help="A product that already has a forecast is lifted to its stocked rate, capped at this multiple."),
     dict(key="seasonal_push_skus", group="Demand and goal", label="Seasonal push: SKUs and trays per store",
          kind="map_int", default={},
          help="Josh 12/02 (holiday Snowman, SKU 1014628066): each SKU listed is a filler. When a store's "

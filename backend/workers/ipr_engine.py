@@ -1808,6 +1808,94 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         log(f"New placements: {newp['lines']:,} store x SKU lines at {newp['stores']:,} {'/'.join(sorted(pot_grades))} "
             f"stores across {newp['skus']} products with stock beyond proven need "
             f"({newp['accessory_lines']:,} Climb-itt accessory lines)")
+    # STOCKED RATE (Jason 12/02: "try the best available SKUs it has sold when stocked. Use June,
+    # July and earlier successful deliveries where recent sales were supply-constrained"). For
+    # stores of the listed grades, each product is sized on what THIS store sold of it when it had
+    # it: the average of the product's best N weeks at the store in the last 56 (Mother's Day week
+    # and the week before left out). A product with a line is lifted to that rate (capped); a
+    # product the store sold when stocked but has not sold in the last 13 weeks gets a line at
+    # that rate. Only products with stock this week. H2O / Terrarium tray limits, one box per
+    # Climb-itt accessory, store rules and the cart sell-through test all still apply.
+    _sr_grades = {str(g).strip() for g in (S.get("stocked_rate_grades") or []) if str(g).strip()}
+    stocked = {"grades": sorted(_sr_grades), "weeks": int(float(S.get("stocked_rate_weeks", 8) or 8)),
+               "min_selling_weeks": int(float(S.get("stocked_rate_min_selling_weeks", 4) or 1)),
+               "max_multiplier": float(S.get("stocked_rate_max_multiplier", 2.5) or 1),
+               "lines_lifted": 0, "lines_added": 0, "stores": 0, "added_by_family": {}}
+    if _sr_grades:
+        _sst = [sid for sid, s_ in stores.items() if s_.get("volume_code") in _sr_grades]
+        _md = []
+        for _y in (anchor.year - 1, anchor.year):
+            _d = date(_y, 5, 1)
+            _d += timedelta(days=(6 - _d.weekday()) % 7 + 7)
+            _md += [_d - timedelta(days=6), _d - timedelta(days=13)]
+        cur.execute("""SELECT sa.store_id, sa.sku_id, date_trunc('week', sa.sale_date)::date AS wk,
+                              SUM(sa.units_sold)::float AS u
+                       FROM sales sa
+                       WHERE sa.store_id = ANY(%s) AND sa.sale_date > %s::date - 392 AND sa.sale_date <= %s
+                       GROUP BY 1, 2, 3 HAVING SUM(sa.units_sold) > 0""", (_sst, anchor, anchor))
+        _swk = defaultdict(list)
+        for r_ in cur.fetchall():
+            if r_["wk"] not in _md:
+                _swk[(r_["store_id"], r_["sku_id"])].append(r_["u"] or 0.0)
+        _n, _fam_add, _sr_st = stocked["weeks"], Counter(), set()
+        for (_st, _sk), _v in sorted(_swk.items()):
+            if len(_v) < stocked["min_selling_weeks"] or _sk not in sku_info:
+                continue
+            _rate = sum(sorted(_v, reverse=True)[:_n]) / _n
+            _l = lines.get((_st, _sk))
+            if _l is not None:
+                if not _l["plannable"] or _l.get("directed_trays") or _l.get("seasonal_push"):
+                    continue
+                _new = _rate if _l["fc"] <= 0 else min(_rate, _l["fc"] * stocked["max_multiplier"])
+                if _new <= _l["fc"] * 1.02 or _new <= 0:
+                    continue
+                _l.setdefault("fc_before_focus", _l["fc"])
+                _l["stocked_rate"] = round(_rate, 2)
+                _l["fc"] = _new
+                _l["method"] = f"{_l['method']} × sold when stocked {_rate:.1f}u/wk (best {_n} of 56 weeks)"
+                size_line(_l)
+                stocked["lines_lifted"] += 1
+                _sr_st.add(_st)
+                continue
+            if _sk not in plannable or _sk not in pack or supply.get(_sk, 0) <= 0:
+                continue
+            _i = sku_info[_sk]
+            _fam = _i.get("ipr_family") or "Unmapped"
+            if (_fam in ("Prebuilt Cart", "Unmapped") or _fam in excluded_fams or _i.get("is_holiday")
+                    or (_i.get("family") or "") == "Holiday" or _sk in _push_cfg):
+                continue
+            _ld = (dels.get((_st, _sk)) or {}).get("last_del")
+            if _ld is not None and (anchor - _ld).days <= 91:
+                continue                          # delivered in the last 13 weeks and did not sell: not short of stock
+            _s = stores.get(_st) or {}
+            _rule, _asst = store_rule.get(_st), _s.get("approved_assortment")
+            if isinstance(_asst, (list, tuple)) and _asst and _fam not in _asst:
+                continue
+            if _rule and not store_rules.sku_allowed(_rule, _i, directed=False)[0]:
+                continue
+            _p, _psrc = price(_sk)
+            nl = dict(
+                store_id=_st, sku_id=_sk, family=_fam, fc=_rate,
+                method=f"sold here when stocked: {_rate:.1f}u/wk (best {_n} of the last 56 weeks, "
+                       f"{len(_v)} selling weeks); none in the last 13 weeks",
+                r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="no stock in the last 13 weeks",
+                oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=0.0, cover_days=0.0,
+                risk="Unknown", need=0.0, upt=int(pack[_sk].get("units_per_tray") or 1), trays=0, cap_note=None,
+                price=_p, price_src=_psrc, last_del=_ld, sales13=0.0, cohort=0.0, stock_at_arrival=None,
+                inbound_later=[], lost_before_arrival=0.0, old_projected=0.0, plannable=True, oh_conflict=None,
+                fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None), accessory=is_accessory(_sk),
+                acc_hist=True, best_lot=None, demand_estimate=None, stockout_recovery=None,
+                stocked_rate=round(_rate, 2), stocked_line=True)
+            lines[(_st, _sk)] = nl
+            size_line(nl)
+            stocked["lines_added"] += 1
+            _fam_add[_i.get("family") or _fam] += 1
+            _sr_st.add(_st)
+        stocked["stores"] = len(_sr_st)
+        stocked["added_by_family"] = dict(_fam_add.most_common())
+        log(f"Stocked rate ({'/'.join(stocked['grades'])}, best {_n} of 56 weeks per product): "
+            f"{stocked['lines_lifted']:,} lines lifted, {stocked['lines_added']:,} lines added for products not sold "
+            f"in the last 13 weeks, at {stocked['stores']:,} stores; added by family {stocked['added_by_family']}")
     # BEST-WEEKS RATE (Josh 12/02: "what if we compare to their largest sales weeks"). For stores of
     # the listed grades, demand is sized on what the store has proven it can sell: the average of
     # its best N weeks of the last 56 (all routine product, Mother's Day week and the week before
@@ -1931,6 +2019,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
              "max_multiplier": float(S.get("focus_max_demand_multiplier", 4) or 1), "stores": [],
              "by_merchant": {}}
     focus_stores = set()
+    _fa_on = str(S.get("strict_grades_served_first", False)).lower() not in ("false", "0", "no")
+    _first_access = ({g: {"AA": 0.2, "A": 0.1}.get(g, 0.0)
+                      for g in (str(x).strip() for x in (S.get("min_carts_per_stop_strict_grades") or [])) if g}
+                     if _fa_on else {})
     # Named stores (Josh 12/01: "AA and A stores already on the order get at least 2 carts, even
     # if they do not call for it ... pull from avail, not other stores"): topped up late, from
     # stock nobody else took (see TOP-UP FROM FREE STOCK after the stop minimum).
@@ -2387,6 +2479,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             l["priority"] += 10.0            # filled before routine need when supply is short
         elif l["store_id"] in focus_stores:
             l["priority"] += 5.0             # merchant focus stores are served before other routine need
+        elif _first_access and (stores.get(l["store_id"]) or {}).get("volume_code") in _first_access:
+            # Jason 12/02: grades held to the cart minimum get first access to stock, before
+            # optional volume at the other grades (AA, then A, then B)
+            l["priority"] += 3.0 + _first_access[(stores.get(l["store_id"]) or {}).get("volume_code")]
         l["sku_fit"] = (sf_w["sku_velocity"] * (l["fc"] / max(1e-9, store_max_fc[l["store_id"]]))
                         + sf_w["mature_delivery_sales"] * conv01
                         + sf_w["projected_need"] * min(1.0, l["need"] / max(1e-9, l["fc"] * l["cover_wk"]))
@@ -6603,6 +6699,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                           "stores_placed": sum(1 for l in lines.values()
                                                if l.get("seasonal_push") and (l.get("alloc_units", 0) or 0) > 0)},
         "best_weeks_rate": bestwk,
+        "stocked_rate": stocked,
         "cart_value_floor": cv_summary,
         "partial_cart_trim": {**trim, "wholesale": round(trim["wholesale"], 2)},
         "fill_open_positions": fillpos,
