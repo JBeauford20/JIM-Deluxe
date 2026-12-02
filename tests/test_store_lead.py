@@ -80,7 +80,11 @@ def test_validate_normalises_store_ids_state_and_drops_unsupported():
     assert clean[1]["scope_store_ids"] == [664] and clean[1]["scope_state"] == "FL"
     assert clean[1]["scope_sku_id"] == 1012142347
     assert any("not a store number" in w for w in warns) and any("sku_push" in w for w in warns)
-    assert any("exact cart count" in w for w in warns)
+    assert any("cart count is only supported for stores named by number" in w for w in warns)
+    # a cart count for stores named by number IS supported (Josh 12/02, store 662)
+    ok, w2 = SC._validate([{"adjustment_type": "cart_target_override", "label": "two", "value_numeric": 2,
+                            "scope_store_ids": [662]}], CAT)
+    assert [a["value_numeric"] for a in ok] == [2] and not w2
 
 
 def test_directed_shipment_needs_stores_product_and_a_sane_count():
