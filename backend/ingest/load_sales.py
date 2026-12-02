@@ -270,6 +270,27 @@ def main():
     """, (path.name, feed, rng[0], rng[1], len(rows), len(sclean) + len(dclean),
           skip_noact, skip_bad, bool(args.allow_overlap),
           f"weekly ingest; deliveries={len(dclean)}"))
+    # STORE GRADES (2026-12-02): the feed's StoreVolumeCodeDesc is the current DTS Volume Code.
+    # stores.volume_code follows it every load; a grade someone set by hand in the app
+    # (volume_code_updated_by) is kept and reported. Every change is logged to velo_code_history.
+    _g = {}
+    for r in rows:
+        _s, _v = safe_int(r[COLS["store"]]), (r.get("StoreVolumeCodeDesc") or "").strip()
+        if _s and _v in ("AA", "A", "B", "C", "D"):
+            _g[_s] = _v
+    if _g:
+        cur.execute("SELECT store_id, COALESCE(volume_code, ''), volume_code_updated_by FROM stores "
+                    "WHERE store_id = ANY(%s)", (list(_g),))
+        _cur_g = cur.fetchall()
+        _chg = [(s, o, _g[s]) for s, o, by in _cur_g if o != _g[s] and not by]
+        _ovr = [(s, o, _g[s]) for s, o, by in _cur_g if by and o != _g[s]]
+        for s, o, n in _chg:
+            cur.execute("UPDATE stores SET volume_code = %s, updated_at = now() WHERE store_id = %s", (n, s))
+            cur.execute("""INSERT INTO velo_code_history (store_id, old_code, new_code, source, reason, changed_by)
+                           VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (s, o or None, n, f"DTS feed {path.name}", "DTS Store Volume Code changed", "weekly ingest"))
+        log(f"  store grades: {len(_g):,} in the feed, {len(_chg):,} updated to the DTS Volume Code, "
+            f"{len(_ovr):,} manual override(s) kept {_ovr[:10]}")
     conn.commit()
 
     cur.execute("SELECT MAX(sale_date) FROM sales")

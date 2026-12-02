@@ -892,6 +892,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     ht_max = int(float(S.get("h2o_terrarium_max_trays", 2) or 0))
     ht_fp_share = float(S.get("h2o_terrarium_fullprice_share", 0.8) or 0.8)
     acc_max = int(float(S.get("climbitt_accessory_max_boxes", 1) or 0))
+    fam_tray_limit = {}
+    for _k, _v in (S.get("family_tray_limits") or {}).items():
+        try:
+            fam_tray_limit[str(_k).strip()] = max(0, int(float(_v)))
+        except (TypeError, ValueError):
+            pass
     # NEW PLACEMENTS (Josh 12/01: "look at what we think they can sell too, not just what they have
     # sold"; accessories, hanging baskets, Climb-itt and dish gardens may go to AA / A / B stores
     # that have not sold them). See the block after the line loop.
@@ -1344,6 +1350,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                                     min_share=acc_min_share))
             l["tray_cap"] = acc_max
             _why = f"Climb-itt accessory limit {acc_max} boxes per store"
+        # FAMILY TRAY LIMIT (Jason 12/02: routine H2O Bowls "two trays per store, 12 bowls total").
+        # A routine line of a listed product family ships at most this many trays; it overrides the
+        # full-price allowance above. Directed shipments are approved separately and not limited.
+        _ftl = fam_tray_limit.get((sku_info.get(l["sku_id"]) or {}).get("family") or "")
+        if _ftl is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _ftl):
+            l["tray_cap"] = _ftl
+            _why = f"{(sku_info.get(l['sku_id']) or {}).get('family')} limit {_ftl} trays per store"
         if l["tray_cap"] is not None and trays > l["tray_cap"]:
             l["trays_before_tray_cap"] = trays
             trays = l["tray_cap"]

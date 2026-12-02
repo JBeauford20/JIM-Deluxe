@@ -367,6 +367,10 @@ CATALOG = [
     dict(key="excluded_skus", group="Sell-through gates", label="SKUs never shipped as routine replenishment",
          kind="list", default=["1015443116"],
          help="Comma separated HD SKUs. Default: the Climb-itt Plank (Jason's Week 49 brief: zero Plank)."),
+    dict(key="family_tray_limits", group="Sell-through gates", label="Tray limit per store by product family",
+         kind="map_int", default={},
+         help="Jason 12/02: a routine line of a listed product family ships at most this many trays per store, "
+              "for example H2O Bowl: 2 (12 bowls). Directed shipments are not limited. Empty = off."),
     dict(key="climbitt_accessory_max_boxes", group="Sell-through gates",
          label="Climb-itt accessories: most boxes per product per store", kind="number", default=1, min=0, max=20,
          help="Wire, clips, stakes, poles and planks. Leadership rule 11/27: one box per SKU per store per "
