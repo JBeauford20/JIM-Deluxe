@@ -583,9 +583,21 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     scn_floor = [a for a in scn_all if a["adjustment_type"] == "allocation_floor"]
     scn_cap = [a for a in scn_all if a["adjustment_type"] == "allocation_cap"]
     scn_boost = [a for a in scn_all if a["adjustment_type"] == "priority_boost"]
+    # STORE CART TARGET (Josh 12/02, store 662: "needs a 2 cart order for fresh product, cater the
+    # carts to what they sell"). An approved cart_target_override of 1-4 that names stores by
+    # number makes each a focus store for that many carts: its own sellers are scaled up until the
+    # order fills them, it is served first, and that is its cart minimum. A broad scope (territory,
+    # region, grade) with a non-zero cart count is still not applied.
+    scn_cart_target = {}
+    for a in scn_all:
+        _v = float(a["value_numeric"] or 0)
+        if a["adjustment_type"] == "cart_target_override" and _v and a.get("scope_store_ids"):
+            for _sid in a["scope_store_ids"]:
+                scn_cart_target[int(_sid)] = (max(1, min(4, int(round(_v)))), a)
     scn_unsupported = [a for a in scn_all
                        if a["adjustment_type"] == "sku_push"
-                       or (a["adjustment_type"] == "cart_target_override" and float(a["value_numeric"] or 0))]
+                       or (a["adjustment_type"] == "cart_target_override" and float(a["value_numeric"] or 0)
+                           and not a.get("scope_store_ids"))]
     scn_fx = {a["adj_id"]: {"label": a["label"], "scenario_id": a["scenario_id"],
                             "type": a["adjustment_type"], "lines": 0, "stores": set(),
                             "trays_requested": 0, "trays_granted": 0, "trays_trimmed": 0}
@@ -1526,7 +1538,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         # DSM shelf check instead of being sized as an empty shelf.
         oh_conflict = None
         if (oh_check != "off" and conf != "UNUSABLE" and sn is not None and sn["onhand_qty"] is not None
-                and not _dir and store_id not in edi_gap and store_recent.get(store_id, 0) > 0):
+                and not _dir and store_id not in edi_gap and store_recent.get(store_id, 0) > 0
+                and store_id not in scn_cart_target):   # an approved cart target is the shelf confirmation
             _rep = float(sn["onhand_qty"])
             if _rep >= max(1.0, fc) and fresh_est < 0.5 * _rep and sv["w2"] <= 0:
                 oh_conflict = {"dts_onhand": round(_rep), "ledger_onhand": round(fresh_est, 1),
@@ -1848,7 +1861,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         except ValueError:
             pass
     focus["named_stores"] = len(_fsi)
-    if focus["merchants"] or _fsi:
+    focus["scenario_cart_targets"] = {int(k): v[0] for k, v in scn_cart_target.items()}
+    if focus["merchants"] or _fsi or scn_cart_target:
         _by_st = defaultdict(list)
         for (_st, _sk), _l in lines.items():
             _by_st[_st].append(_l)
@@ -1862,10 +1876,20 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _pick = [c[0] for c in _cand[:_n]]
             focus_stores.update(_pick)
             focus["by_merchant"][_m] = {"stores_with_demand": len(_cand), "focus_stores": len(_pick)}
+        for _st, (_n, _a) in sorted(scn_cart_target.items()):
+            if any(_l["plannable"] and _l["fc"] > 0 for _l in _by_st.get(_st, [])):
+                focus_stores.add(_st)
+                decide("scenario", f"'{_a['label']}': sized toward {_n} cart(s) of its own sellers (demand scaled "
+                                   f"up to {focus['max_multiplier']:g}x), served first", store_id=_st,
+                       severity="warning", carts_target=_n, scenario_id=_a.get("scenario_id"),
+                       approved_by=_a.get("approved_by"))
+            else:
+                decide("scenario", f"'{_a['label']}' could not be applied: the store has no product it sells "
+                                   f"that can be planned this week", store_id=_st, severity="warning")
         # size to completely full carts: partial shelves are cut and thin carts trimmed later, so
         # an order sized to the bare minimum (3 shelves a cart) ends up one cart
-        _tgt_sh = focus["carts_per_store"] * CART_SHELVES
         for _st in sorted(focus_stores):
+            _tgt_sh = (scn_cart_target[_st][0] if _st in scn_cart_target else focus["carts_per_store"]) * CART_SHELVES
             _ls = [_l for _l in _by_st[_st] if _l["plannable"] and not _l.get("directed_trays")]
             _f0 = {id(_l): _l["fc"] for _l in _ls}
             for _l in _ls:
@@ -4284,6 +4308,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
 
     def min_stop_of(st_):
         if st_ in focus_stores:
+            if st_ in scn_cart_target:
+                return scn_cart_target[st_][0]
             return max(focus["carts_per_store"], _msg.get(store_cadence(st_)[0], min_stop))
         return _msg.get(store_cadence(st_)[0], min_stop)
 

@@ -41,8 +41,10 @@ router = APIRouter()
 # non-zero 'cart_target_override' are NOT applied by v2 (availability may not drive demand;
 # cart counts are demand-driven), so the parser is no longer offered them.
 ADJUSTMENT_TYPES = {
-    "cart_target_override": "ONLY with value_numeric = 0: remove the stores in scope from this "
-                            "week entirely. Never any other number.",
+    "cart_target_override": "value_numeric = 0: remove the stores in scope from this week entirely. "
+                            "value_numeric = 1 to 4 ONLY together with scope_store_ids (stores named by "
+                            "number): give each named store that many carts built from the products it "
+                            "sells. Never a non-zero number with any other scope.",
     "demand_multiplier":    "Multiply forecast demand for the store + product in scope. 1.25 = 25% "
                             "more, 0.8 = 20% less. Capped by the engine (default 3x). Needs a "
                             "product scope (family, legacy tier or SKU) unless it is truly everything.",
@@ -118,6 +120,8 @@ RULES
 - Leave every unused scope field null. Store scopes: merchant, region, state, velocity_tier, store_ids.
   Product scopes: sku_id, family, legacy_tier.
 - To REMOVE/EXCLUDE a set of stores from the week: cart_target_override with value_numeric = 0.
+- "Store 662 needs a 2 cart order, cater it to what they sell": cart_target_override with
+  value_numeric = 2 and scope_store_ids = [662], no product scope.
 - To send a product to ONLY one region: emit one `exclusion` per OTHER region (scope that region +
   the product family/sku). Do NOT exclude the target region.
 - Prefer scope_family for product groups (e.g. "bowls" -> family "H2O Bowl"); use scope_sku_id only
@@ -199,9 +203,12 @@ def _validate(adjustments: list, cat: dict) -> tuple:
             warns.append(f"Dropped unsupported directive '{atype}'.")
             continue
         if atype == "cart_target_override" and float(a.get("value_numeric") or 0) != 0:
-            warns.append("Setting an exact cart count is not supported; cart counts follow demand. "
-                         "Dropped.")
-            continue
+            _v = float(a.get("value_numeric") or 0)
+            if not a.get("scope_store_ids") or not (1 <= _v <= 4):
+                warns.append("A cart count is only supported for stores named by number, 1 to 4 carts; "
+                             "for everything else cart counts follow demand. Dropped.")
+                continue
+            a["value_numeric"] = int(round(_v))
         if isinstance(a.get("scope_state"), str):
             a["scope_state"] = a["scope_state"].strip().upper()
         ids = a.get("scope_store_ids")
