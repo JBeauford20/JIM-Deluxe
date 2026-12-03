@@ -1297,6 +1297,16 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         # measured-response shift (§29, post_delivery_feedback=apply): at most ±1 week, floor 1
         return g, max(1, int(cadence[g]) + pd_adj.get(store_id, 0))
 
+    def own_rate(l):
+        """The store's own weekly selling rate for a line, for every DEMAND figure that is reported
+        (Josh 12/02: the demand tile read $3.2M because it summed sizing rates). Sizing lifts are
+        left out: merchant focus, best weeks and sold-when-stocked keep the rate they started from
+        (fc_before_focus), and a seasonal filler line has no demand of its own."""
+        if l.get("seasonal_push"):
+            return 0.0
+        _b = l.get("fc_before_focus")
+        return float(_b if _b is not None else l["fc"] or 0.0)
+
     def size_line(l):
         """§10 need for one line: coverage = store cadence + buffer weeks (capped by the family
         freshness window), then the §17 H2O/Terrarium cap and the §5 unreliable-inventory cap."""
@@ -6276,7 +6286,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # weekly retail: arrival week, with vs without this plan
     base_units_rev = with_rev = demand_rev = 0.0
     for l in lines.values():
-        wk_dem = l["fc"]
+        wk_dem = own_rate(l)
         demand_rev += wk_dem * usd(l)
         base = min(wk_dem, l["projected"])
         add = ship.get((l["store_id"], l["sku_id"]), {}).get("alloc_units", 0)
@@ -6377,14 +6387,15 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     for l in ship.values():
         price_srcs[l["price_src"]] += l.get("alloc_units", 0)
 
+    # (weekly demand below is the store's OWN selling rate, see own_rate)
     # IDEAL PRODUCTION by family (release report): what stores sell per week, what they need
     # now before any gate, what the greenhouse has, what ships, and the gap either way.
     _prod = defaultdict(lambda: {"weekly_demand_units": 0.0, "weekly_demand_usd": 0.0, "need_units": 0,
                                  "need_usd": 0.0, "available_units": 0, "shipped_units": 0})
     for l in lines.values():
         _p = _prod[l["family"]]
-        _p["weekly_demand_units"] += l["fc"]
-        _p["weekly_demand_usd"] += l["fc"] * usd(l)
+        _p["weekly_demand_units"] += own_rate(l)
+        _p["weekly_demand_usd"] += own_rate(l) * usd(l)
         _u = l.get("trays_unreduced", l["trays"]) * l["upt"]
         _p["need_units"] += _u
         _p["need_usd"] += _u * usd(l)
@@ -6407,8 +6418,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                  "need_units": 0, "shipped_units": 0, "plannable": False})
     for l in lines.values():
         _p = _psku[l["sku_id"]]
-        _p["weekly_demand_units"] += l["fc"]
-        _p["weekly_demand_usd"] += l["fc"] * usd(l)
+        _p["weekly_demand_units"] += own_rate(l)
+        _p["weekly_demand_usd"] += own_rate(l) * usd(l)
         _p["stores"] += 1 if l["fc"] > 0 else 0
         _p["need_units"] += l.get("trays_unreduced", l["trays"]) * l["upt"]
         _p["plannable"] = _p["plannable"] or bool(l.get("plannable"))
