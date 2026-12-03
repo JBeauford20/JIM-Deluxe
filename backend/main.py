@@ -11,11 +11,13 @@ from fastapi.responses import FileResponse
 from pathlib import Path
 
 from db import init_pool
-from routers import availability, orders, carts, engine, stores, exports, auth, ai_explanations, in_transit, store_status, routing, config_editor, promotions, scenarios, packing, manifest, permanent_carts, concurrency, ipr, dsm, store_master
+from routers import availability, orders, carts, engine, stores, exports, auth, ai_explanations, in_transit, store_status, routing, config_editor, promotions, scenarios, packing, manifest, permanent_carts, concurrency, ipr, dsm, store_master, review
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_pool()
+    from services import scheduler
+    scheduler.start()          # Friday 06:00 Central write-up; only where IPR_SCHEDULER=1
     yield
 
 app = FastAPI(
@@ -58,6 +60,7 @@ app.include_router(concurrency.router,        prefix="/api/concurrency",  tags=[
 app.include_router(ipr.router,                prefix="/api/ipr",          tags=["IPR v2"])
 app.include_router(dsm.router,                prefix="/api/dsm",          tags=["DSM Portal"])
 app.include_router(store_master.router,       prefix="/api/store-master", tags=["Store Master"])
+app.include_router(review.router,             prefix="/api/review",       tags=["Order review & emails"])
 
 @app.get("/api/health")
 def health():

@@ -279,6 +279,7 @@ body{background:var(--x-bg);}
     <button type="button" class="xtab" data-x="xrep" onclick="xGo('xrep')">Reports</button>
     <button type="button" class="xtab" data-x="xhist" onclick="xGo('xhist')">History</button>
     <button type="button" class="xtab" data-x="xappr" onclick="xGo('xappr')">Approvals <span class="xbadge zero" id="xApprBadge">0</span></button>
+    <button type="button" class="xtab" data-x="xlimbo" onclick="xGo('xlimbo')" title="Orders written and waiting for leadership sign-off">In Limbo <span class="xbadge zero" id="xLimboBadge">0</span></button>
     <span class="sep"></span>
     <button type="button" class="xtab alt" data-x="xpol" onclick="xGo('xpol')">Policies</button>
     <button type="button" class="xtab alt" onclick="window.open('/dsm','_blank')" title="Store lookup, visits and alerts for District Sales Managers (Sec 26)">DSM Portal <i class="bi bi-box-arrow-up-right"></i></button>
@@ -464,6 +465,35 @@ body{background:var(--x-bg);}
 </div>
 </div>
 
+<!-- ===== IPR ENGINE V2: IN LIMBO (leadership order review, 2026-12-02) =====
+     Screen contract
+     - Purpose: reviewers see every order that is written but not yet signed off, read its documents,
+       sign it off or ask for changes, and paste the feedback from their own audit.
+     - Primary user: order reviewers (Jason, Mike). Order writers read it to act on feedback.
+     - Primary action: download the documents (one or all) and approve the order.
+     - Data: GET /api/review/limbo (orders, timestamps, sign-offs, documents, open feedback points),
+       GET /api/review/runs/{id}/feedback.
+     - Actions: download one / download all, approve, request changes, add feedback, close a feedback point.
+     - Destructive operations: none. Downloads never change the order (no "Sent to Pin Routes").
+     - Validation: request changes needs a note; feedback needs 10+ characters; closing a point needs a note.
+     - Empty: "Nothing is in limbo". Loading: "Loading orders". Error: banner with Retry.
+     - Success: toast, and the card updates in place.
+     - Audit: every sign-off, feedback and closed point is written to the change log with name and time.
+     - Permissions: enforced by the server. Reviewers, managers and admins sign off; the order team
+       reads and closes points; everyone else gets a plain "not for you" message. -->
+<div id="screen-xlimbo" class="screen xs">
+<div class="xwrap">
+  <div id="lbOpen"></div>
+  <div class="xpanel">
+    <div class="xph"><h2>In Limbo</h2><span class="sub">Orders that are written and waiting for sign-off. Each one shows when it was written and released. Times are Central.</span>
+      <span class="act"><label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="lbAll" onchange="xLoadLimbo()">Show signed-off orders</label>
+      <button type="button" class="xbtn xbtn-s xbtn-sm" onclick="xLoadLimbo()"><i class="bi bi-arrow-clockwise"></i>Refresh</button></span></div>
+    <div id="lbBody"><div class="xempty">Loading orders&hellip;</div></div>
+    <div class="xnote" id="lbNote">An order leaves this list when every order reviewer has approved it. Sign-off is a record of the review: it does not hold a release or an email. Downloading here never changes the order.</div>
+  </div>
+</div>
+</div>
+
 <div id="screen-xpol" class="screen xs">
 <div class="xwrap">
   <div class="xpanel">
@@ -474,6 +504,15 @@ body{background:var(--x-bg);}
   <div class="xpanel">
     <div class="xph"><h2>Change history</h2><span class="sub">Every policy change: who, when, from what to what, and why.</span></div>
     <div id="polHist"><div class="xempty">Loading&hellip;</div></div>
+  </div>
+  <!-- Automatic emails (2026-12-02). Admin/settings page pattern: who gets which email, each
+       list with its own switch (off until switched on), a preview and a send-to-me test for
+       the weekly write-up and each release package, and the mail log. Managers and admins only;
+       every change is written to the change log. -->
+  <div class="xpanel" id="emPanel" data-requires-role="manager">
+    <div class="xph"><h2>Automatic emails</h2><span class="sub">Who gets what when an order is released, and the Friday write-up. Each list is off until you switch it on.</span>
+      <span class="act"><span class="xsrc">email_lists</span></span></div>
+    <div id="emBody"><div class="xempty">Loading&hellip;</div></div>
   </div>
 </div>
 </div>
@@ -5476,6 +5515,262 @@ async function xApprCount(){try{
   var r=await api('/api/scenarios/pending'),b=document.getElementById('xApprBadge'),n=(r.pending||[]).length;
   if(b){b.textContent=n>99?'99+':n;b.classList.toggle('zero',!n);}}catch(e){}}
 xBoot=async function(){xLoadRuns();await _xBoot0();xRenderSteps();xApprCount();};
+</script>
+<script>
+/* ===== IPR Engine v2 shell, round 4 (2026-12-02): In Limbo order review + automatic emails.
+   ASCII only. Wraps xGo / xBoot the same way round 3 does. Server routes: /api/review/*.
+   Nothing here changes an order: downloads are copies, sign-off is a record. */
+X_V2.push('xlimbo');
+X.lb={data:null,open:{},threads:{},poll:null,verdict:{}};
+
+function xCT(s){if(!s)return '';var d=new Date(s);if(isNaN(d))return escH(String(s));
+  try{return d.toLocaleString('en-US',{timeZone:'America/Chicago',weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})+' CT';}
+  catch(e){return d.toLocaleString();}}
+function xWeekLong(s){var d=new Date(String(s).slice(0,10)+'T12:00:00');return isNaN(d)?escH(String(s)):d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'});}
+function xErrText(e){var m=e&&e.message;if(m&&typeof m==='object')m=m.message||JSON.stringify(m);return String(m||'Something went wrong');}
+
+/* Authenticated file download that keeps the server's file name and its plain-English refusal. */
+async function xFetchFile(path,fallbackName){
+  var sent=_curTok(),r=await fetch(B+path,{headers:authHdr()});
+  if(r.status===401&&await tryRefresh()){sent=_curTok();r=await fetch(B+path,{headers:authHdr()});}
+  if(r.status===401)_expire(sent);
+  if(!r.ok){var j=await r.json().catch(function(){return {detail:r.statusText};});
+    var d=j.detail;if(d&&typeof d==='object')d=d.message||JSON.stringify(d);throw new Error(d||r.statusText);}
+  var cd=r.headers.get('Content-Disposition')||'',m=/filename="([^"]+)"/.exec(cd),name=(m&&m[1])||fallbackName;
+  var blob=await r.blob(),u=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(u);},60000);
+  return {name:name,notIncluded:r.headers.get('X-Not-Included')||'',url:u,type:blob.type};
+}
+
+/* ---------- In Limbo: load + render ---------- */
+async function xLimboCount(){
+  try{var r=await api('/api/review/limbo/count');var b=document.getElementById('xLimboBadge');
+    if(b){b.textContent=r.in_limbo||0;b.classList.toggle('zero',!r.in_limbo);}}catch(e){}
+}
+async function xLoadLimbo(){
+  var el=document.getElementById('lbBody');if(!el)return;
+  if(!X.lb.data)el.innerHTML='<div class="xempty">Loading orders&hellip;</div>';
+  var all=document.getElementById('lbAll');
+  try{
+    X.lb.data=await api('/api/review/limbo'+(all&&all.checked?'?include_signed_off=true':''));
+    xRenderLimbo();
+    var b=document.getElementById('xLimboBadge');if(b){var n=X.lb.data.in_limbo||0;b.textContent=n;b.classList.toggle('zero',!n);}
+    Object.keys(X.lb.open).forEach(function(id){if(X.lb.open[id])xLimboThread(id);});
+  }catch(e){
+    X.lb.data=null;
+    document.getElementById('lbOpen').innerHTML='';
+    el.innerHTML='<div class="xbanner bad" style="margin:14px 16px" role="alert"><i class="bi bi-x-circle"></i><span>'+escH(xErrText(e))+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadLimbo()">Try again</button></span></div>';
+  }
+}
+function xLimboOrder(id){return ((X.lb.data||{}).orders||[]).filter(function(o){return o.id===id;})[0];}
+function xRenderLimbo(){
+  var d=X.lb.data,el=document.getElementById('lbBody');if(!d||!el)return;
+  var op=document.getElementById('lbOpen'),items=d.open_items||[];
+  op.innerHTML=items.length?'<div class="xpanel"><div class="xph"><h2>Reviewer points still open</h2><span class="sub">Raised on earlier orders and not closed yet. The next order has to deal with each one.</span><span class="act"><span class="xtag warn">'+items.length+' open</span></span></div>'+
+    items.map(function(i){return '<div style="padding:9px 16px;border-bottom:1px solid var(--x-rule);display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">'+
+      '<div style="flex:1 1 320px;min-width:0"><b style="font-size:13px">'+escH(i.summary)+'</b>'+
+      (i.next_order?'<div class="xsmall" style="margin-top:2px">For the next order: '+escH(i.next_order)+'</div>':'')+
+      '<div class="xwhy">'+escH(xHuman(i.kind))+' &middot; from '+escH(i.author_email||'')+' &middot; order for ship week '+xWeekLong(i.shipping_week)+' &middot; raised '+xCT(i.created_at)+'</div></div>'+
+      (d.can.resolve?'<button class="xbtn xbtn-s xbtn-sm" onclick="xLimboResolve(\''+escH(i.id)+'\',\'done\')"><i class="bi bi-check2"></i>Mark done</button><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboResolve(\''+escH(i.id)+'\',\'dismissed\')">Set aside</button>':'')+'</div>';}).join('')+'</div>':'';
+  if(!d.orders.length){el.innerHTML='<div class="xempty"><b>Nothing is in limbo.</b><br>Every order from the last '+d.weeks_shown+' weeks is signed off'+(d.reviewers.length?'':' (no order reviewers are set up yet: add them under Policies, Automatic emails)')+'. Tick &ldquo;Show signed-off orders&rdquo; to see them.</div>';return;}
+  el.innerHTML=d.orders.map(function(o){
+    var state=o.signed_off?'<span class="xtag ok">Signed off</span>':o.changes_requested?'<span class="xtag bad">Changes requested</span>':'<span class="xtag warn">In limbo</span>';
+    var rel=o.released?'<span class="xtag ok">Released</span>':'<span class="xtag">Draft, not released</span>';
+    var so=o.sign_offs.map(function(s){
+      var t=s.verdict==='approved'?'ok':s.verdict==='changes_requested'?'bad':'';
+      var txt=s.verdict==='approved'?'approved '+xCT(s.at):s.verdict==='changes_requested'?'asked for changes '+xCT(s.at):'has not reviewed yet';
+      return '<span class="xtag '+t+'" style="white-space:normal" title="'+escH(s.note||'')+'">'+escH(s.name||s.email)+': '+txt+'</span>'+
+        (s.note?'<span class="xwhy" style="flex-basis:100%">&ldquo;'+escH(s.note)+'&rdquo;</span>':'');}).join('');
+    var docs=o.documents.map(function(k){
+      return k.available?'<button class="xbtn xbtn-s xbtn-sm" id="lbd-'+o.id+'-'+k.key+'" onclick="xLimboDoc(\''+o.id+'\',\''+k.key+'\')"><i class="bi bi-download"></i>'+escH(k.label)+'</button>'
+        :'<button class="xbtn xbtn-s xbtn-sm" disabled title="'+escH(k.why_not||'Not available yet')+'">'+escH(k.label)+' <span class="xmuted">('+escH(k.why_not||'not available yet')+')</span></button>';}).join('');
+    var fb=o.feedback,isOpen=!!X.lb.open[o.id],v=X.lb.verdict[o.id];
+    var mine=o.sign_offs.filter(function(s){return s.email===d.you;})[0];
+    return '<div class="lb-o" id="lbo-'+o.id+'" style="padding:14px 16px;border-bottom:1px solid var(--x-border-soft)">'+
+      '<div style="display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap"><b style="font-size:15px">Ship week of '+xWeekLong(o.shipping_week)+'</b>'+state+rel+
+        (o.routed?'<span class="xtag info">Routed</span>':'')+'</div>'+
+      '<div class="xsmall" style="margin:5px 0 8px;display:flex;gap:4px 18px;flex-wrap:wrap">'+
+        '<span><i class="bi bi-clock"></i> Order written <b>'+xCT(o.written_at)+'</b>'+(o.written_by?' by '+escH(o.written_by):'')+'</span>'+
+        '<span>Released <b>'+(o.released_at?xCT(o.released_at):'not yet')+'</b></span>'+
+        (o.routed_at?'<span>Routing imported <b>'+xCT(o.routed_at)+'</b></span>':'')+'</div>'+
+      '<div class="xobj" style="padding:0 0 10px"><div class="xob"><div class="v">'+xN(o.stores)+'</div><div class="l">Stores</div></div><div class="xob"><div class="v">'+xN(o.carts)+'</div><div class="l">Carts</div></div><div class="xob"><div class="v">'+xN(o.units)+'</div><div class="l">Units</div></div><div class="xob"><div class="v">'+(o.order_value==null?'&mdash;':xUsdFull(Number(o.order_value)))+'</div><div class="l">Order value (wholesale)</div></div></div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="xsmall xmuted" style="min-width:74px">Sign-off</span>'+(so||'<span class="xsmall xmuted">No order reviewers are set up.</span>')+'</div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="xsmall xmuted" style="min-width:74px">Documents</span>'+docs+
+        '<button class="xbtn xbtn-p xbtn-sm" id="lbd-'+o.id+'-all" onclick="xLimboDoc(\''+o.id+'\',\'all\')"><i class="bi bi-file-earmark-zip"></i>Download all</button></div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+
+        (d.can.sign?'<button class="xbtn xbtn-p xbtn-sm" onclick="xLimboAsk(\''+o.id+'\',\'approved\')"><i class="bi bi-check2"></i>'+(mine&&mine.verdict==='approved'?'Approve again':'Approve')+'</button>'+
+          '<button class="xbtn xbtn-d xbtn-sm" onclick="xLimboAsk(\''+o.id+'\',\'changes_requested\')">Request changes</button>':'<span class="xsmall xmuted">Sign-off is done by the order reviewers.</span>')+
+        '<button class="xbtn xbtn-s xbtn-sm" aria-expanded="'+isOpen+'" onclick="xLimboToggle(\''+o.id+'\')"><i class="bi bi-chat-left-text"></i>Feedback'+(fb.count?' ('+fb.count+')':'')+'</button>'+
+        (fb.open_items?'<span class="xtag warn">'+fb.open_items+' open '+(fb.open_items===1?'point':'points')+'</span>':'')+
+        (fb.answered_items?'<span class="xtag ok">'+fb.answered_items+' answered</span>':'')+
+        (fb.reading?'<span class="xtag info">AI is reading&hellip;</span>':'')+'</div>'+
+      (v?'<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--x-border-soft);border-radius:8px;background:var(--x-surface-2)">'+
+        '<label class="xsmall" for="lbv-'+o.id+'" style="font-weight:600;display:block;margin-bottom:4px">'+(v==='approved'?'Approve this order. Add a note if you want (optional).':'What needs to change? (required)')+'</label>'+
+        '<textarea id="lbv-'+o.id+'" class="form-control form-control-sm" rows="2" maxlength="4000"></textarea>'+
+        '<div style="display:flex;gap:8px;margin-top:8px"><button class="xbtn '+(v==='approved'?'xbtn-p':'xbtn-d')+' xbtn-sm" id="lbvb-'+o.id+'" onclick="xLimboVerdict(\''+o.id+'\')">'+(v==='approved'?'Confirm approval':'Send request for changes')+'</button><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboAsk(\''+o.id+'\',null)">Cancel</button></div></div>':'')+
+      '<div id="lbf-'+o.id+'" '+(isOpen?'':'hidden')+' style="margin-top:12px;border-top:1px dashed var(--x-border-soft);padding-top:12px">'+
+        (d.can.sign?'<label class="xsmall" for="lbt-'+o.id+'" style="font-weight:600;display:block;margin-bottom:4px">Paste your audit feedback</label>'+
+          '<textarea id="lbt-'+o.id+'" class="form-control form-control-sm" rows="5" maxlength="60000" placeholder="Paste the findings from your review. Each point is answered from this order&rsquo;s numbers where they answer it, or carried to the next order as an open point."></textarea>'+
+          '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><button class="xbtn xbtn-p xbtn-sm" id="lbtb-'+o.id+'" onclick="xLimboSend(\''+o.id+'\')"><i class="bi bi-send"></i>Submit feedback</button><span class="xwhy">Read by AI (Claude Fable 5.2). It answers and records points; it does not change the order or any rule.</span></div>':'')+
+        '<div id="lbth-'+o.id+'" style="margin-top:10px"><div class="xempty">Loading feedback&hellip;</div></div></div>'+
+    '</div>';
+  }).join('');
+}
+function xLimboAsk(id,v){if(v)X.lb.verdict[id]=v;else delete X.lb.verdict[id];xRenderLimbo();
+  Object.keys(X.lb.open).forEach(function(k){if(X.lb.open[k])xLimboThreadRender(k);});
+  if(v){var t=document.getElementById('lbv-'+id);if(t)t.focus();}}
+async function xLimboVerdict(id){
+  var v=X.lb.verdict[id],t=document.getElementById('lbv-'+id),note=(t&&t.value||'').trim(),b=document.getElementById('lbvb-'+id);
+  if(v==='changes_requested'&&!note){toast('Say what needs to change','warn');if(t)t.focus();return;}
+  if(b)b.disabled=true;
+  try{await api('/api/review/runs/'+id+'/verdict',{method:'POST',body:JSON.stringify({verdict:v,note:note||null})});
+    delete X.lb.verdict[id];toast(v==='approved'?'Order approved':'Request for changes recorded','ok');await xLoadLimbo();
+  }catch(e){toast(xErrText(e),'err');if(b)b.disabled=false;}
+}
+async function xLimboDoc(id,key){
+  var b=document.getElementById('lbd-'+id+'-'+key),old=b?b.innerHTML:'';
+  if(b){b.disabled=true;b.innerHTML='<i class="bi bi-hourglass-split"></i>'+(key==='all'?'Building all documents&hellip;':'Building&hellip;');}
+  try{
+    var r=await xFetchFile('/api/review/runs/'+id+(key==='all'?'/docs-all.zip':'/docs/'+key),key==='all'?'order-documents.zip':key);
+    if(/html/.test(r.type))window.open(r.url,'_blank');
+    toast(r.notIncluded?'Downloaded. Not included yet: '+r.notIncluded:'Downloaded '+r.name,r.notIncluded?'warn':'ok');
+  }catch(e){toast('Could not download: '+xErrText(e),'err');}
+  if(b){b.disabled=false;b.innerHTML=old;}
+}
+function xLimboToggle(id){X.lb.open[id]=!X.lb.open[id];var el=document.getElementById('lbf-'+id);if(el)el.hidden=!X.lb.open[id];if(X.lb.open[id])xLimboThread(id);}
+async function xLimboThread(id){
+  try{var r=await api('/api/review/runs/'+id+'/feedback');X.lb.threads[id]=r.feedback||[];}
+  catch(e){X.lb.threads[id]={error:xErrText(e)};}
+  xLimboThreadRender(id);
+  var th=X.lb.threads[id],waiting=Array.isArray(th)&&th.some(function(f){return f.ai_status==='pending';});
+  clearTimeout(X.lb.poll);
+  if(waiting)X.lb.poll=setTimeout(function(){var s=document.getElementById('screen-xlimbo');if(s&&s.classList.contains('active')&&X.lb.open[id])xLimboThread(id).then(function(){var t=X.lb.threads[id];if(Array.isArray(t)&&!t.some(function(f){return f.ai_status==='pending';}))xLoadLimbo();});},6000);
+}
+function xLimboThreadRender(id){
+  var el=document.getElementById('lbth-'+id),th=X.lb.threads[id],d=X.lb.data||{can:{}};if(!el||th===undefined)return;
+  if(th.error){el.innerHTML='<div class="xbanner bad" role="alert"><i class="bi bi-x-circle"></i><span>'+escH(th.error)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboThread(\''+id+'\')">Try again</button></span></div>';return;}
+  if(!th.length){el.innerHTML='<div class="xempty">No feedback on this order yet.</div>';return;}
+  el.innerHTML=th.map(function(f){
+    var ai=f.ai_status==='pending'?'<div class="xbanner info" style="margin:8px 0 0"><i class="bi bi-hourglass-split"></i><span>The AI is reading this against the order. This usually takes a minute or two.</span></div>'
+      :f.ai_status==='failed'?'<div class="xbanner warn" style="margin:8px 0 0" role="alert"><i class="bi bi-exclamation-triangle-fill"></i><span>The AI could not read this ('+escH(f.ai_error||'no reason given')+'). The feedback itself is saved.</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboReread(\''+f.id+'\',\''+id+'\')">Read it again</button></span></div>'
+      :'<div style="margin-top:8px;padding:9px 12px;border-radius:8px;background:var(--x-violet-bg);color:var(--x-violet-fg);font-size:13px"><b>AI reply</b> <span class="xwhy" style="color:inherit">('+escH(f.ai_model_label||'AI')+', '+xCT(f.ai_at)+')</span><div style="margin-top:3px;white-space:pre-wrap">'+escH(f.ai_reply||'')+'</div></div>';
+    var items=(f.items||[]).map(function(i){
+      var tag=i.status==='answered'?'<span class="xtag ok">Answered</span>':i.status==='open'?'<span class="xtag warn">Open: carried to the next order</span>':i.status==='done'?'<span class="xtag ok">Done</span>':'<span class="xtag">Set aside</span>';
+      return '<div style="padding:8px 0;border-bottom:1px solid var(--x-rule)"><div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap"><b style="flex:1 1 260px;font-size:13px;min-width:0">'+escH(i.summary)+'</b>'+tag+'</div>'+
+        (i.answer?'<div class="xsmall" style="margin-top:3px;white-space:pre-wrap">'+escH(i.answer)+'</div>':'')+
+        (i.next_order?'<div class="xsmall" style="margin-top:3px"><b>For the next order:</b> '+escH(i.next_order)+'</div>':'')+
+        (i.resolution?'<div class="xwhy" style="margin-top:3px">'+escH(i.resolved_by||'')+', '+xCT(i.resolved_at)+': '+escH(i.resolution)+'</div>':'')+
+        (i.status==='open'&&d.can.resolve?'<div style="display:flex;gap:6px;margin-top:5px"><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboResolve(\''+i.id+'\',\'done\')"><i class="bi bi-check2"></i>Mark done</button><button class="xbtn xbtn-s xbtn-sm" onclick="xLimboResolve(\''+i.id+'\',\'dismissed\')">Set aside</button></div>':'')+'</div>';}).join('');
+    return '<div style="padding:10px 0;border-top:1px solid var(--x-border-soft)"><div class="xwhy"><b style="color:var(--x-text)">'+escH(f.author_email)+'</b> &middot; '+xCT(f.created_at)+'</div>'+
+      '<div style="font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;margin-top:4px;padding:8px 10px;background:var(--x-surface-2);border:1px solid var(--x-rule);border-radius:6px">'+escH(f.body)+'</div>'+ai+
+      (items?'<div style="margin-top:6px">'+items+'</div>':'')+'</div>';
+  }).join('');
+}
+async function xLimboSend(id){
+  var t=document.getElementById('lbt-'+id),b=document.getElementById('lbtb-'+id),body=(t&&t.value||'').trim();
+  if(body.length<10){toast('Paste your feedback first','warn');if(t)t.focus();return;}
+  if(b)b.disabled=true;
+  try{await api('/api/review/runs/'+id+'/feedback',{method:'POST',body:JSON.stringify({body:body})});
+    toast('Feedback saved. The AI is reading it now.','ok');X.lb.open[id]=true;await xLoadLimbo();
+  }catch(e){toast(xErrText(e),'err');if(b)b.disabled=false;}
+}
+async function xLimboReread(fid,id){try{await api('/api/review/feedback/'+fid+'/reread',{method:'POST'});toast('Reading it again','ok');xLimboThread(id);}catch(e){toast(xErrText(e),'err');}}
+async function xLimboResolve(itemId,status){
+  var why=prompt(status==='done'?'What was done about this point? (shown to the reviewer)':'Why is this point being set aside? (shown to the reviewer)');
+  if(why===null)return;why=why.trim();if(!why){toast('A short note is needed','warn');return;}
+  try{await api('/api/review/feedback-items/'+itemId+'/resolve',{method:'POST',body:JSON.stringify({status:status,resolution:why})});
+    toast(status==='done'?'Marked done':'Set aside','ok');await xLoadLimbo();
+  }catch(e){toast(xErrText(e),'err');}
+}
+
+/* ---------- Policies: automatic emails ---------- */
+X.em=null;
+function xEmLines(rc){return (rc||[]).map(function(r){return r.name?r.name+' <'+r.email+'>':r.email;}).join('\n');}
+function xEmParse(txt){var out=[],bad=[];String(txt||'').split(/[\n,;]+/).forEach(function(l){l=l.trim();if(!l)return;
+  var m=/^(.*?)<\s*([^<>\s]+@[^<>\s]+\.[^<>\s]+)\s*>$/.exec(l);
+  if(m)out.push({email:m[2],name:m[1].trim().replace(/^"|"$/g,'')||null});
+  else if(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(l))out.push({email:l,name:null});else bad.push(l);});
+  return {list:out,bad:bad};}
+async function xLoadEmails(){
+  var el=document.getElementById('emBody');if(!el||!canRole('manager'))return;
+  try{X.em=await api('/api/review/emails');xRenderEmails();}
+  catch(e){el.innerHTML='<div class="xbanner bad" style="margin:14px 16px" role="alert"><i class="bi bi-x-circle"></i><span>'+escH(xErrText(e))+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadEmails()">Try again</button></span></div>';}
+}
+function xRenderEmails(){
+  var d=X.em,el=document.getElementById('emBody');if(!d||!el)return;var w=d.weekly;
+  var h=d.smtp_configured?'':'<div class="xbanner warn" style="margin:14px 16px 0" role="status"><i class="bi bi-exclamation-triangle-fill"></i><span><b>This server has no mail account yet.</b> Emails are written and kept in the log below as &ldquo;waiting&rdquo;, and go out once the mail settings are added to the server.</span></div>';
+  h+='<div class="xpad" style="border-bottom:1px solid var(--x-border-soft)"><b>Weekly engine write-up</b> <span class="xtag vio">AI generated &middot; '+escH(w.model)+'</span> <span class="xtag '+(w.scheduler_on?'ok':'warn')+'">'+(w.scheduler_on?'Schedule on':'Schedule off on this server')+'</span>'+
+    '<div class="xsmall" style="margin:4px 0 8px">Sent '+escH(w.schedule)+'. Next: <b>'+xCT(w.next_send)+'</b>. It covers the last 7 days: decisions and changes and why, 5 high points, 5 areas needing attention, decisions still to make, missing data, proposed gaps and ways to make it better.</div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="xbtn xbtn-s xbtn-sm" id="emWkPrev" onclick="xEmWeekly(false)"><i class="bi bi-eye"></i>Preview this week&rsquo;s write-up</button><button class="xbtn xbtn-s xbtn-sm" id="emWkTest" onclick="xEmWeekly(true)"><i class="bi bi-send"></i>Send a test to me ('+escH(d.your_email)+')</button></div>'+
+    ((w.recent||[]).length?'<div class="xwhy" style="margin-top:8px">Recent: '+w.recent.map(function(r){return escH(String(r.week_key))+' '+escH(r.status)+(r.ai_written===false?' (no AI)':'');}).join(' &middot; ')+'</div>':'')+'</div>';
+  h+=d.lists.map(function(l){var rev=l.list_key==='reviewers';
+    return '<div class="xpad" style="border-bottom:1px solid var(--x-border-soft);display:flex;gap:10px 18px;flex-wrap:wrap;align-items:flex-start">'+
+      '<div style="flex:1 1 260px;min-width:0"><b>'+escH(l.label)+'</b> '+(rev?'<span class="xtag info">Access list</span>':l.enabled?'<span class="xtag ok">On</span>':'<span class="xtag">Off</span>')+
+        '<div class="xsmall xmuted" style="margin-top:2px">'+escH(l.description||'')+'</div>'+
+        (l.updated_by?'<div class="xwhy" style="margin-top:4px">Last changed by '+escH(l.updated_by)+', '+xCT(l.updated_at)+'</div>':'')+'</div>'+
+      '<div style="flex:2 1 320px;min-width:0"><label class="xsmall" for="eml-'+l.list_key+'" style="font-weight:600;display:block;margin-bottom:3px">People (one per line: name@theplantcompany.com, or Name &lt;address&gt;)</label>'+
+        '<textarea id="eml-'+l.list_key+'" class="form-control form-control-sm" rows="'+Math.max(2,Math.min(6,(l.recipients||[]).length+1))+'" spellcheck="false">'+escH(xEmLines(l.recipients))+'</textarea>'+
+        '<div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap">'+
+          (rev?'':'<label class="xsmall" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="emo-'+l.list_key+'" '+(l.enabled?'checked':'')+'>Send this email automatically</label>')+
+          '<button class="xbtn xbtn-p xbtn-sm" id="ems-'+l.list_key+'" onclick="xEmSave(\''+l.list_key+'\')">Save</button></div></div></div>';}).join('');
+  h+='<div class="xpad" style="border-bottom:1px solid var(--x-border-soft)"><b>Test a release email</b><div class="xsmall xmuted" style="margin:2px 0 8px">Sends the real email and attachments for the order open on This Week to you only, marked [TEST]. The lists above are not used.</div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="emPkg" class="xinput" aria-label="Which email"><option value="routing">Routing: Stores and Carts</option><option value="operations">Operations: pack plan and floor sheets</option><option value="leadership">Leadership: summary and leadership document</option><option value="production">Production: production document</option></select>'+
+    '<button class="xbtn xbtn-s xbtn-sm" id="emPkgBtn" onclick="xEmPkgTest()" '+(X.run?'':'disabled title="Open an order on This Week first"')+'><i class="bi bi-send"></i>Send test to me</button>'+(X.run?'':'<span class="xwhy">Open an order on This Week first.</span>')+'</div></div>';
+  var ob=d.outbox||[],waiting=ob.filter(function(m){return m.status!=='sent';}).length;
+  h+='<div class="xph" style="border-bottom:1px solid var(--x-border-soft)"><h2>Mail log</h2><span class="sub">The last '+ob.length+' emails the engine wrote.</span><span class="act">'+(waiting&&d.smtp_configured?'<button class="xbtn xbtn-s xbtn-sm" onclick="xEmFlush()">Retry '+waiting+' waiting or failed</button>':'')+'</span></div>'+
+    (ob.length?'<div class="xscroll"><table class="xdata"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Files</th><th>Status</th></tr></thead><tbody>'+ob.map(function(m){
+      var t=m.status==='sent'?'ok':m.status==='failed'?'bad':'warn',lab=m.status==='sent'?'Sent':m.status==='failed'?'Failed':'Waiting';
+      return '<tr><td style="white-space:nowrap">'+xCT(m.created_at)+'</td><td style="overflow-wrap:anywhere">'+escH(m.to_email)+'</td><td>'+escH(m.subject)+'</td><td class="r">'+(m.files||'')+'</td><td><span class="xtag '+t+'" title="'+escH(m.error||'')+'">'+lab+'</span>'+(m.error?'<div class="xwhy">'+escH(m.error)+'</div>':'')+'</td></tr>';}).join('')+'</tbody></table></div>'
+      :'<div class="xempty">No emails yet.</div>');
+  el.innerHTML=h;
+}
+async function xEmSave(key){
+  var t=document.getElementById('eml-'+key),o=document.getElementById('emo-'+key),b=document.getElementById('ems-'+key),p=xEmParse(t.value);
+  if(p.bad.length){toast('Not an email address: '+p.bad[0],'warn');t.focus();return;}
+  var body={recipients:p.list};if(o)body.enabled=o.checked;
+  if(o&&o.checked&&!confirm('Switch this email on?\n\n'+p.list.length+' '+(p.list.length===1?'person':'people')+' will get it automatically from now on.'))return;
+  b.disabled=true;
+  try{await api('/api/review/emails/'+key,{method:'PUT',body:JSON.stringify(body)});toast('Saved','ok');await xLoadEmails();xLimboCount();}
+  catch(e){toast(xErrText(e),'err');b.disabled=false;}
+}
+function xEmModal(subject,html,note){
+  var o=document.getElementById('xEmMod');if(o)o.remove();
+  o=document.createElement('div');o.id='xEmMod';o.setAttribute('role','dialog');o.setAttribute('aria-label','Email preview');
+  o.style.cssText='position:fixed;inset:0;background:rgba(20,30,25,.55);z-index:3000;display:flex;align-items:center;justify-content:center;padding:18px';
+  o.innerHTML='<div style="background:#fff;border-radius:10px;width:min(860px,100%);max-height:100%;display:flex;flex-direction:column;overflow:hidden">'+
+    '<div style="display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid #dfe8e2"><b style="flex:1;font-size:13px">'+escH(subject)+'</b><button class="xbtn xbtn-s xbtn-sm" onclick="document.getElementById(\'xEmMod\').remove()">Close</button></div>'+
+    '<div class="xwhy" style="padding:6px 14px">'+escH(note||'')+'</div><iframe id="xEmModFrame" title="Email preview" sandbox="" style="border:0;width:100%;height:70vh"></iframe></div>';
+  document.body.appendChild(o);document.getElementById('xEmModFrame').srcdoc=html;
+}
+async function xEmWeekly(send){
+  var b=document.getElementById(send?'emWkTest':'emWkPrev'),old=b.innerHTML;b.disabled=true;b.innerHTML='<i class="bi bi-hourglass-split"></i>Writing&hellip; this takes a minute or two';
+  try{
+    if(send){var r=await api('/api/review/weekly/send-test',{method:'POST'});
+      toast(r.status==='sent'?'Test sent to '+r.to:r.status==='queued'?'Written, but this server has no mail account: it is waiting in the mail log':'Could not send: see the mail log',r.status==='sent'?'ok':'warn');xLoadEmails();}
+    else{var p=await api('/api/review/weekly/preview');
+      xEmModal(p.subject,p.html,p.ai_written?'Preview only. Nothing was sent or saved. Written by '+p.model+'.':'Preview only. The AI write-up was not available ('+(p.ai_error||'no reason given')+'), so this is the plain version.');}
+  }catch(e){toast(xErrText(e),'err');}
+  b.disabled=false;b.innerHTML=old;
+}
+async function xEmPkgTest(){
+  if(!X.run)return;var b=document.getElementById('emPkgBtn'),pkg=document.getElementById('emPkg').value;b.disabled=true;
+  try{var r=await api('/api/review/runs/'+X.run+'/release-emails/test',{method:'POST',body:JSON.stringify({package:pkg})});
+    if(r.status==='sent')toast('Test sent with '+(r.attached||[]).length+' file(s)','ok');
+    else if(r.status==='queued')toast('Written with '+(r.attached||[]).length+' file(s), but this server has no mail account: it is waiting in the mail log','warn');
+    else toast('Not sent: '+(r.reason||'see the mail log'),'warn');
+    xLoadEmails();
+  }catch(e){toast(xErrText(e),'err');}
+  b.disabled=false;
+}
+async function xEmFlush(){try{var r=await api('/api/review/outbox/flush',{method:'POST'});toast((r.sent||0)+' sent, '+(r.failed||0)+' failed','ok');xLoadEmails();}catch(e){toast(xErrText(e),'err');}}
+
+/* ---------- wiring ---------- */
+var _xGo3=xGo;
+xGo=function(n){_xGo3(n);if(n==='xlimbo')xLoadLimbo();if(n==='xpol')xLoadEmails();};
+var _xBoot3=xBoot;
+xBoot=async function(){await _xBoot3();xLimboCount();
+  if(/^#limbo/.test(location.hash||''))xGo('xlimbo');};   /* the link in the leadership release email */
 </script>
 
 </body>

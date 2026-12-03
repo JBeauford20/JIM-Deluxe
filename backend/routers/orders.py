@@ -1,7 +1,7 @@
 """Orders router — list, approve, mark reviewed."""
 import uuid
 from typing import List
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends
 from pydantic import BaseModel
 from db import get_db, cursor
 from routers.auth import get_current_user, require_role
@@ -388,7 +388,8 @@ def run_availability(run_id: str, batch_id: str, user=Depends(get_current_user))
 
 
 @router.post("/runs/{run_id}/finalize")
-def finalize_run(run_id: str, user=Depends(require_role("manager", "admin", "order_writer"))):
+def finalize_run(run_id: str, bg: BackgroundTasks,
+                 user=Depends(require_role("manager", "admin", "order_writer"))):
     """
     Approve all remaining draft orders and lock the run for archiving.
     Sets run status → exported, records finalized_at timestamp.
@@ -438,6 +439,10 @@ def finalize_run(run_id: str, user=Depends(require_role("manager", "admin", "ord
             raise HTTPException(404, "Run not found")
         from routers.concurrency import log_change
         log_change(cur, run_id, "run", run_id, "released (finalized)", user.get("email"))
+        # Release emails (routing, operations, leadership, production) go after this commits,
+        # outside the request. A mail problem never undoes or fails a release.
+        from services import notify
+        bg.add_task(notify.on_release, run_id)
         return {"finalized": True}
 
 

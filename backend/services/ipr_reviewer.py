@@ -25,6 +25,8 @@ from services.ipr_ai import V2_SYSTEM, call_model
 RELEASED = ("exported", "released", "shipped")
 
 REVIEW_QUESTIONS = """Answer the §25 independent-review question list against the evidence:
+is each point in open_reviewer_feedback (raised by leadership on earlier orders, still open)
+dealt with in this order, and if not say so as a WARNING finding naming the point;
 does each served store need product; are deliveries mature; is inventory reliable; does inbound
 cover need; does assortment match store sales; stores below grade threshold or below 60%;
 is availability manufacturing demand anywhere; are carts filled with slow product; H2O/Terrarium
@@ -65,7 +67,11 @@ def _review_context(cur, run_id: str) -> dict:
                    FROM orders o JOIN stores s ON s.store_id = o.store_id
                    WHERE o.run_id = %s ORDER BY o.total_units DESC LIMIT 10""", (run_id,))
     top_orders = [dict(r) for r in cur.fetchall()]
+    # Points leadership reviewers raised on earlier orders that nobody has closed yet: the
+    # review of this order has to say whether each one is dealt with (In Limbo, 2026-12-02).
+    from services.feedback_ai import open_items_safe
     return {"shipping_week": str(run["shipping_week"]), "status": run["status"],
+            "open_reviewer_feedback": open_items_safe(cur),
             "sales_as_of": str(run["sales_cutoff_date"]),
             "summary": run["ipr_summary"], "decision_counts": counts,
             "decision_samples": samples, "largest_orders": top_orders}

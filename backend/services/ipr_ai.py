@@ -19,6 +19,10 @@ except ImportError:
 
 MODEL_MAIN = "claude-opus-5-5"     # reasoning: ask/why, §25 reviewer, consolidation
 MODEL_FAST = "claude-haiku-5-5"    # cheap per-store explanations / batch audit
+MODEL_WRITER = "claude-fable-5-2"  # the Friday weekly write-up and reviewer-feedback reading
+MODEL_LABELS = {MODEL_WRITER: "Claude Fable 5.2", MODEL_MAIN: "Claude Opus 5.5",
+                MODEL_FAST: "Claude Haiku 5.5"}
+_FALLBACK_MODELS = (MODEL_MAIN, MODEL_WRITER)   # server-side refusal fallbacks apply to these
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
@@ -32,10 +36,20 @@ def client():
 
 
 def call_model(system: str, user_msg: str, max_tokens: int = 1500, model: str = MODEL_MAIN) -> str:
-    """One grounded call. System prompt is cached (ephemeral). Refusal fallbacks are on
+    return call_model_full(system, user_msg, max_tokens, model)[0]
+
+
+def call_model_full(system: str, user_msg: str, max_tokens: int = 1500, model: str = MODEL_MAIN):
+    """-> (text, model that actually answered). With refusal fallbacks on, a declined request
+    can be answered by another model, so anything that names its author must use the second
+    value, not the model it asked for.
+
+    One grounded call. System prompt is cached (ephemeral). Refusal fallbacks are on
     for the main model so a safety-classifier decline retries server-side. SDK failures
     surface as clean HTTP errors a person can act on, never a bare 500."""
     c = client()
+    if model == MODEL_WRITER:
+        c = c.with_options(timeout=540.0)   # Fable turns on a large brief can run several minutes
     kwargs = dict(
         model=model,
         max_tokens=max_tokens,
@@ -43,7 +57,7 @@ def call_model(system: str, user_msg: str, max_tokens: int = 1500, model: str = 
         messages=[{"role": "user", "content": user_msg}],
     )
     try:
-        if model == MODEL_MAIN:
+        if model in _FALLBACK_MODELS:
             resp = c.beta.messages.create(betas=[_FALLBACK_BETA], fallbacks="default", **kwargs)
         else:
             resp = c.messages.create(**kwargs)
@@ -60,7 +74,8 @@ def call_model(system: str, user_msg: str, max_tokens: int = 1500, model: str = 
     if resp.stop_reason == "refusal":
         detail = getattr(getattr(resp, "stop_details", None), "explanation", None) or "model declined"
         raise HTTPException(502, f"AI declined to answer: {detail}")
-    return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text").strip()
+    return text, (getattr(resp, "model", None) or model)
 
 
 # ── The v2 engine, described accurately for grounded Q&A (§26.5, §25) ────────────

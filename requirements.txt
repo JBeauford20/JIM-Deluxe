@@ -13,3 +13,5 @@ h11==0.16.0
 # anthropic was an unpinned floor (>=0.36.0) — prod has been resolving 2.x already;
 # this pin freezes current behavior instead of drifting on every build.
 anthropic==2.9.0
+# zoneinfo data for the Friday 06:00 America/Chicago schedule (the server image may not ship it)
+tzdata==2025.2

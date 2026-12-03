@@ -442,6 +442,12 @@ def _apply_route_plan(run_id: str, entries: list, filename: str | None, user,
                    user.get("email") if isinstance(user, dict) else None)
         bump_activity(cur, run_id)
 
+    # Committed. If this order is already released, operations gets its pack plan and floor
+    # sheets now (services/notify.py); off the request so the import returns at once.
+    import threading
+    from services import notify
+    threading.Thread(target=notify.on_routed, args=(run_id,), daemon=True).start()
+
     return {
         "loads": load_count,
         "stores_routed": len({st["store_id"] for _, st in stops_all}),

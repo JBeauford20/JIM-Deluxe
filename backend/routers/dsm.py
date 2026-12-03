@@ -470,4 +470,5 @@ def outbox(user=Depends(require_role("manager", "admin"))):
 @router.post("/outbox/flush")
 def outbox_flush(user=Depends(require_role("manager", "admin"))):
     with get_db() as conn:
-        return emails.flush_outbox(cursor(conn))
+        from services import run_docs
+        return emails.flush_outbox(cursor(conn), build_attachments=run_docs.attachments_from_spec)
