@@ -1304,8 +1304,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         (fc_before_focus), and a seasonal filler line has no demand of its own."""
         if l.get("seasonal_push"):
             return 0.0
+        if _fc_basis == "sizing" and l.get("fc_demand") is not None:
+            return float(l["fc_demand"])
         _b = l.get("fc_before_focus")
         return float(_b if _b is not None else l["fc"] or 0.0)
+
+    _fc_basis = str(S.get("forecast_rate_basis", "own") or "own").strip().lower()
 
     def size_line(l):
         """§10 need for one line: coverage = store cadence + buffer weeks (capped by the family
@@ -1874,6 +1878,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     continue
                 _l.setdefault("fc_before_focus", _l["fc"])
                 _l["stocked_rate"] = round(_rate, 2)
+                _l["fc_demand"] = _new
                 _l["fc"] = _new
                 _l["method"] = f"{_l['method']} × sold when stocked {_rate:.1f}u/wk (best {_n} of 56 weeks)"
                 size_line(_l)
@@ -4626,6 +4631,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
               "held_wholesale_by_grade": {}, "stores_deepened": 0, "carts_added_by_deepening": 0,
               "wholesale_added_by_deepening": 0.0, "readmitted": 0, "admitted_new": 0,
               "carts_admitted": 0, "wholesale_admitted": 0.0, "rounds": 0, "exceptions": {}}
+    _sub_share = float(S.get("strict_substitute_share", 0) or 0)
+    _sub_max = float(S.get("strict_substitute_max_multiplier", 2.0) or 1)
+    stopmin["substitutes"] = {"share": _sub_share, "max_multiplier": _sub_max, "tried": 0, "released": 0,
+                              "by_grade": {}, "wholesale": 0.0, "failed": {}}
     _held_by_rule = set()                         # stores held on purpose by the stop rule
     _budget_hold = None                           # the stop-budget hold pass, re-run after the cart menu
 
@@ -5077,6 +5086,52 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     continue
                 ok, info = _build_routine_carts(st_id, min_stop, "stop_minimum",
                                                 _seeds.get(st_id) if stopmin["keep_original_order"] else None)
+                if (not ok and _sub_share > 0 and store_cadence(st_id)[0] in _strict_grades
+                        and info.get("why") != "no_proven_sellers"):
+                    # SUBSTITUTES (Jason 12/03: "if the first mix falls short, test substitutes the
+                    # store can sell"). The demand this store has for product that is gone moves, in
+                    # part, onto the in-stock plants it already sells: their rate is lifted by
+                    # share x unmet $ / their own $, at most _sub_max times their own rate. Tray
+                    # limits, full shelves and the blended sell-through test still decide.
+                    _deny = store_deny.get(st_id, NO_DENY)
+                    _ls = list(_sc_lines.get(st_id) or [])
+                    _unmet = _own = 0.0
+                    _el = []
+                    for l in _ls:
+                        _capd = _sc_cap(l)
+                        _capp = int(pools.left(l["sku_id"], _deny) // max(1, l["upt"]))
+                        _v = max(1, l["upt"]) * usd(l)
+                        if _capp < _capd:
+                            _unmet += (_capd - _capp) * _v
+                        elif (_capd > 0 and l["family"] not in H2O_TERR_FAMILIES and not l.get("accessory")
+                              and not l.get("seasonal_push") and not l.get("first_tray")):
+                            _el.append(l)
+                            _own += _capd * _v
+                    stopmin["substitutes"]["tried"] += 1
+                    if _unmet > 0 and _own > 0:
+                        _m = min(_sub_max, 1.0 + _sub_share * _unmet / _own)
+                        _old = [(l, l["fc"], "fc_before_focus" in l) for l in _el]
+                        for l in _el:
+                            l.setdefault("fc_before_focus", l["fc"])
+                            l["fc"] = l["fc"] * _m
+                        ok, info2 = _build_routine_carts(st_id, min_stop, "stop_minimum",
+                                                         _seeds.get(st_id) if stopmin["keep_original_order"] else None)
+                        if ok and info2.get("carts"):
+                            info = info2
+                            for l in _el:
+                                l["substitute_lift"] = round(_m, 3)
+                            stopmin["substitutes"]["released"] += 1
+                            stopmin["substitutes"]["by_grade"][store_cadence(st_id)[0]] =                                 stopmin["substitutes"]["by_grade"].get(store_cadence(st_id)[0], 0) + 1
+                            stopmin["substitutes"]["wholesale"] += info2["wholesale"]
+                        else:
+                            ok = False
+                            stopmin["substitutes"]["failed"][info2.get("why") or "?"] =                                 stopmin["substitutes"]["failed"].get(info2.get("why") or "?", 0) + 1
+                            for l, _f, _had in _old:
+                                l["fc"] = _f
+                                if not _had:
+                                    l.pop("fc_before_focus", None)
+                    else:
+                        stopmin["substitutes"]["failed"]["nothing_to_move"] =                             stopmin["substitutes"]["failed"].get("nothing_to_move", 0) + 1
                 n0, wh0 = _before[st_id]
                 if st_id in _makeway:
                     if ok and info.get("carts"):
@@ -6303,6 +6358,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     _bu_store = defaultdict(lambda: [0.0, 0.0])            # store -> [35-day $ added, order $]
     for l in lines.values():
         _r = float(l.get("fc_before_focus") if l.get("fc_before_focus") is not None else l["fc"] or 0)
+        if _fc_basis == "sizing" and l.get("fc_demand") is not None:
+            _r = float(l["fc_demand"])
         _p = usd(l)
         if _r <= 0 or not _p:
             continue
@@ -6787,6 +6844,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "engine": ENGINE_VERSION, "spec": "AI Replenishment master spec 2026-11-17",
         "ad_calendar": ad_report,
         "shipment_forecast": forecast_summary,
+        "store_arrival_dates": {int(k): v.isoformat() for k, v in store_arrival.items()},
+        "default_arrival_date": arrival.isoformat(),
         "demand_estimator": {**est_stats, "sources": dict(est_stats["sources"])},
         "tray_limits": tl_summary,
         "dual_use_conversion": {k: v for k, v in dual.items() if k != "lines"} | {"lines": len(dual["lines"])},

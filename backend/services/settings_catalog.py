@@ -120,6 +120,16 @@ CATALOG = [
          help="Josh 12/02: stores of these grades (first use: AA, A) never ship under their minimum. When "
               "demand does not fill the minimum, the routine order waits until it does. Other grades follow "
               "the setting above. Comma separated; empty = none."),
+    dict(key="strict_substitute_share", group="Minimum order and carts",
+         label="Substitutes before a hold: share of unmet demand moved", kind="number", default=0, min=0, max=1,
+         help="Jason 12/03: before a store of a hard-minimum grade is held, the demand it has for product that "
+              "is gone moves onto the in-stock plants it already sells, and the build is tried again. This is "
+              "the share of that unmet demand (in dollars) that moves. Tray limits, full shelves and the cart "
+              "sell-through test still decide. 0 = off."),
+    dict(key="strict_substitute_max_multiplier", group="Minimum order and carts",
+         label="Substitutes before a hold: most a plant's rate may be lifted", kind="number", default=2.0,
+         min=1, max=3,
+         help="A substitute plant is sized on at most this multiple of the store's own rate for it."),
     dict(key="strict_grades_served_first", group="Minimum order and carts",
          label="Serve the waiting grades first", kind="bool", default=False,
          help="Josh 12/02: when a grade listed above is under its minimum, single-cart stores of the other "
@@ -164,6 +174,12 @@ CATALOG = [
     dict(key="best_weeks_rate_max_multiplier", group="Demand and goal",
          label="Best selling weeks: most a store's demand may be scaled up", kind="number", default=2.5, min=1, max=5,
          help="A store whose best weeks are further above its forecast than this is capped here."),
+    dict(key="forecast_rate_basis", group="Demand and goal", label="Rate used for reported sales and demand",
+         kind="choice", default="own", choices=["own", "sizing"],
+         choice_labels={"own": "Each store's recent selling rate",
+                        "sizing": "The sold-when-stocked rate the order was sized on"},
+         help="Jason 12/03: use the same demand estimate to build the order and to forecast its sales. "
+              "Merchant focus, top-up and substitute lifts are never counted."),
     dict(key="stocked_rate_grades", group="Demand and goal", label="Grades sized on what they sold when stocked",
          kind="list", default=[],
          help="Jason 12/02: for stores of these grades each product is sized on the average of its best "
