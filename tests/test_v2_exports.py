@@ -120,7 +120,7 @@ def test_pack_plan_conserves_units_and_mixes():
     assert wb.sheetnames == ["Totals Used", "Routing Report", "Deductions", "Sheet", "Cart Layouts", "Checks"]
     assert [c.value for c in wb["Sheet"][1]] == X.PP_SHEET_HEADERS
     assert wb["Sheet"]["Q2"].value == "=D2*P2"
-    assert [c.value for c in wb["Availability Subs"][1]] == X.SUBS_HEADERS
+    assert "Availability Subs" not in wb.sheetnames and "Changes" not in wb.sheetnames
     assert rep["unrouted_rows"] == 0
 
 
