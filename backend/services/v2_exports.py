@@ -826,7 +826,7 @@ def _pivot_key(k):
 
 def build_pack_plan(model: dict, ref: dict):
     """Returns (Workbook, report). Tabs in Week 47 order; derivable tabs are generated,
-    manual tabs (Changes, Availability Subs) are headed templates."""
+    Bloomaker / Soil pivots and the Changes / Availability Subs templates were dropped 12/03."""
     import openpyxl
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
@@ -872,8 +872,8 @@ def build_pack_plan(model: dict, ref: dict):
     is_bloom = lambda r: "BLOOMAKER" in (r["ItemDescription"] or "").upper()
     is_soil = lambda r: "SOIL" in (r["ItemDescription"] or "").upper() or "HOUSEPLANT BLEND" in (r["ItemDescription"] or "").upper()
     ship_or_blank = lambda r: r["ShipDate"]
-    write_pivot("Bloomaker by Day", [ship_or_blank, lambda r: r["ItemDescription"]], is_bloom, 25.57)
-    write_pivot("Soil by Day", [ship_or_blank, lambda r: r["ItemDescription"]], is_soil, 50.57)
+    # Josh 12/03: the Bloomaker by Day, Soil by Day, Changes and Availability Subs tabs are no
+    # longer part of the pack plan package (the pack team does not use them).
     grand = write_pivot("Totals Used", [lambda r: r["ItemDescription"]])
     write_pivot("Routing Report", [ship_or_blank, lambda r: r["Route"], lambda r: r["ItemDescription"]],
                 width_a=52.57)
@@ -893,13 +893,6 @@ def build_pack_plan(model: dict, ref: dict):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:Q{max(ws.max_row, 1)}"
-
-    for title, hdr in (("Changes", CHANGES_HEADERS), ("Availability Subs", SUBS_HEADERS)):
-        w = wb.create_sheet(title)
-        w.append(hdr)
-        for c in w[1]:
-            c.font = Font(bold=True)
-        w.freeze_panes = "A2"
 
     masters = has_masters(model)
     base = base_build_summary(model, rows) if masters else None
