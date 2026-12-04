@@ -68,7 +68,11 @@ def tray_label(sku_id, size, trays, eaches, profile=None):
 
 
 def product_items(code, ref, flagged):
-    """(Product, Items) from the Aster variety reference; never print an 'Assorted' name."""
+    """(Product, Items) from the Aster variety reference; never print an 'Assorted' name.
+    ref['code_names'] (pack_package) names a code outright."""
+    named = (ref.get("code_names") or {}).get(str(code or ""))
+    if named:
+        return named
     g, v = (ref.get("aster_parsed") or {}).get(str(code or ""), (None, None))
     if not g and not v:
         nm = (ref.get("aster_names") or {}).get(str(code or ""), "") or ""
@@ -142,13 +146,18 @@ def build_route_workbook(route, rows, ref, week, ship_date, flagged):
                     sku = int(r["SKU"])
                     info = skus.get(sku) or {}
                     size = info.get("size_category") or ""
+                    shown = info.get("floor_size") or size        # the floor's name for the product
+                    eaches_, trays_ = int(r["Eaches"] or 0), int(r["Trays"] or 0)
+                    tray = (f"box of {eaches_ // trays_}" if info.get("boxed") and trays_
+                            else tray_label(sku, size, trays_, eaches_))
+                    upc = (ref.get("upc_by_code") or {}).get(str(r.get("AsterCode") or "")) or info.get("upc")
                     prod, items = product_items(r.get("AsterCode"), ref, flagged)
                     note = r.get("Notes") or ""
                     m = re.match(r".*Mix\s+([A-Z])", str(note))
-                    vals = [int(r["KitQuantity"] or 0), layer, size, prod, items, r.get("AsterCode"),
+                    vals = [int(r["KitQuantity"] or 0), layer, shown, prod, items, r.get("AsterCode"),
                             int(r["Eaches"] or 0), int(r["KitQuantity"] or 0) * int(r["Eaches"] or 0),
-                            r.get("Upgrade"), tray_label(sku, size, int(r["Trays"] or 0), int(r["Eaches"] or 0)),
-                            None, str(sku), info.get("upc"), info.get("retail_price"), None, note or None]
+                            r.get("Upgrade"), tray,
+                            None, str(sku), upc, info.get("retail_price"), None, note or None]
                     for j, v in enumerate(vals, 1):
                         c = ws.cell(rr, j, v)
                         c.border = box
@@ -211,8 +220,9 @@ def build_route_workbook(route, rows, ref, week, ship_date, flagged):
     return wb
 
 
-def build_floor_sheets(rows, ref, week):
-    """(zip bytes, report): one 'Week NN Floor Sheets <route>.xlsx' per routed route."""
+def build_floor_sheets(rows, ref, week, decorate=None):
+    """(zip bytes, report): one 'Week NN Floor Sheets <route>.xlsx' per routed route.
+    decorate(route, workbook) may add sheets before the file is saved."""
     by_route = defaultdict(list)
     for r in rows:
         by_route[r["Route"]].append(r)
@@ -225,6 +235,8 @@ def build_floor_sheets(rows, ref, week):
             rs = by_route[route]
             ship = next((r["ShipDate"] for r in rs if r.get("ShipDate")), None)
             wb = build_route_workbook(route, rs, ref, week, ship, flagged)
+            if decorate:
+                decorate(route, wb)
             b = io.BytesIO()
             wb.save(b)
             name = f"Week {week} Floor Sheets {route}.xlsx"

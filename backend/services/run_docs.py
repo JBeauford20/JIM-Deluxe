@@ -105,11 +105,11 @@ def build(run_id: str, key: str, user_email: str | None = None) -> dict:
         wb, _ = v2x.build_stores_and_carts(model, ref)
         return {"name": f"Week {wk} Stores and Carts.xlsx", "data": v2x.workbook_bytes(wb), "mime": XLSX}
     if key == "pack_plan":
-        wb, _ = v2x.build_pack_plan(model, ref)
+        from services import pack_package
+        wb, _rep, _layout = pack_package.ops_pack_plan(model, ref)
         return {"name": f"Week {wk} Pack Plan File.xlsx", "data": v2x.workbook_bytes(wb), "mime": XLSX}
-    from services import floor_sheets
-    rows, _lay, _n = v2x.pack_plan_rows(model, ref)
-    data, rep = floor_sheets.build_floor_sheets(rows, ref, wk)
+    from services import pack_package
+    data, rep, _layout = pack_package.ops_floor_sheets(model, ref, wk)
     if not rep["files"]:
         raise DocUnavailable("routing has not been imported yet, so there are no routes to print")
     return {"name": f"Week {wk} Floor Sheets.zip", "data": data, "mime": "application/zip"}

@@ -634,6 +634,8 @@ def item_description(sku: dict | None) -> str:
     Climb-itt -> '12cm Climb-itt'/'17cm Climb-itt'; everything else -> SKU description."""
     if not sku:
         return ""
+    if sku.get("pack_item"):               # the floor's own name (services/pack_package.py)
+        return sku["pack_item"]
     fam = (sku.get("ipr_family") or "").strip()
     m = re.match(r"(\d+cm) ", fam)
     size = m.group(1) if m else None
@@ -824,14 +826,15 @@ def _pivot_key(k):
     return (1, str(k))
 
 
-def build_pack_plan(model: dict, ref: dict):
+def build_pack_plan(model: dict, ref: dict, rows=None):
     """Returns (Workbook, report). Tabs in Week 47 order; derivable tabs are generated,
     Bloomaker / Soil pivots and the Changes / Availability Subs templates were dropped 12/03."""
     import openpyxl
     from openpyxl.styles import Font
     from openpyxl.utils import get_column_letter
 
-    rows, layouts, notes = pack_plan_rows(model, ref)
+    # rows: (rows, layouts, notes) already built by the caller (services/pack_package.py)
+    rows, layouts, notes = rows or pack_plan_rows(model, ref)
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
 

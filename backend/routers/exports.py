@@ -536,15 +536,18 @@ def export_stores_and_carts(run_id: str, mark_submitted: bool = Query(True),
 @router.get("/runs/{run_id}/pack-plan.xlsx")
 def export_ops_pack_plan(run_id: str,
                          user=Depends(require_role("order_writer", "manager", "admin"))):
-    """Operations pack plan (Week 47 'Pack Plan File' tabs). Carts not yet on a routed
-    load appear under Route 'UNROUTED' — import the routing Workbook first."""
+    """Operations pack plan. Once routing is imported, a master + flex run prints every
+    distinct build inside a load under its own store-named cart (services/pack_package.py,
+    the Week 49 layout). Before routing, carts appear under Route 'UNROUTED' in the plain layout."""
+    from services import pack_package
     with get_db() as conn:
         cur = cursor(conn)
         model, ref = _v2_model(cur, run_id)
-    wb, rep = v2x.build_pack_plan(model, ref)
+    wb, rep, layout = pack_package.ops_pack_plan(model, ref)
     wk = v2x.week_number(model["run"]["shipping_week"])
     return _xlsx_response(wb, f"Week {wk} Pack Plan File.xlsx",
-                          {"X-Unrouted-Rows": str(rep["unrouted_rows"]),
+                          {"X-Pack-Layout": layout,
+                           "X-Unrouted-Rows": str(rep["unrouted_rows"]),
                            "X-Rows-Without-Aster": str(rep["rows_without_aster_code"])})
 
 
@@ -562,15 +565,15 @@ def pack_plan_checks(run_id: str, user=Depends(require_role("order_writer", "man
 
 @router.get("/runs/{run_id}/floor-sheets.zip")
 def export_floor_sheets(run_id: str, user=Depends(require_role("order_writer", "manager", "admin"))):
-    """Floor sheets per routed route (one tab per cart build). Import routing first: carts not
-    on a load are left out and counted in X-Unrouted-Rows."""
-    from services import floor_sheets
+    """Floor sheets per routed route (one tab per cart build; store-named builds on master +
+    flex runs, see services/pack_package.py). Import routing first: carts not on a load are
+    left out and counted in X-Unrouted-Rows."""
+    from services import pack_package
     with get_db() as conn:
         cur = cursor(conn)
         model, ref = _v2_model(cur, run_id)
-    rows, _lay, _n = v2x.pack_plan_rows(model, ref)
     wk = v2x.week_number(model["run"]["shipping_week"])
-    data, rep = floor_sheets.build_floor_sheets(rows, ref, wk)
+    data, rep, _layout = pack_package.ops_floor_sheets(model, ref, wk)
     if not rep["files"]:
         raise HTTPException(400, "No routed carts yet: import the routing workbook first")
     return StreamingResponse(io.BytesIO(data), media_type="application/zip", headers={
