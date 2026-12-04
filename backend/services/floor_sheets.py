@@ -56,8 +56,10 @@ def tray_label(sku_id, size, trays, eaches, profile=None):
     s = str(size or "").lower()
     if int(sku_id) == GLOBE_SKU:
         return "6 pack tray"
-    if profile == "box8x2" or "dish" in s:
+    if profile == "box8x2":
         return "2 pack tray"
+    if "dish" in s:          # 8in dish gardens ride 2 per tray, the 6in promo garden 6 per tray
+        return f"{int(eaches // trays)} pack tray" if trays else "2 pack tray"
     if "17cm" in s:
         return "3 pack tray"
     if "12cm" in s:

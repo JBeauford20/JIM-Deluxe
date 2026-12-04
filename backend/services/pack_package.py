@@ -52,6 +52,7 @@ DESCRIPTION = {1012138481: "PW Trial 12cm"}
 CODE_NAMES = {"3000610": ("Shenandoah", "Assorted"), "3000608": ("Elkhorn", "Assorted"),
               "3000568": ("H2O Bowl", "Assorted"), "3000604": ("H2O Venti", "Assorted"),
               "3000613": ("Terrarium", "Small Kit"),
+              "3001179": ("Dish Garden", "6 Inch Kit"), "3001178": ("Dish Garden", "8 Inch Kit"),
               "2000255": ("Hard good", "Support Wire"), "2000250": ("Hard good", "Climbing Pole 30in"),
               "2000254": ("Hard good", "Support Clips"), "2000253": ("Hard good", "Support Stakes"),
               "2000251": ("Hard good", "Climbing Pole 19in"), "2000252": ("Hard good", "Climbing Plank 19in"),

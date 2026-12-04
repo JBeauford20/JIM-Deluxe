@@ -90,3 +90,11 @@ def test_paperwork_tray_size_and_floor_names():
     assert row["Eaches"] == 6 and row["ItemDescription"] == "12cm Michelle (3 per tray)"
     assert m["shelves"][-1]["unit_count"] == 12           # the order itself is unchanged
     assert "pack_item" not in ref["skus"][PP.MICHELLE_SKU]
+
+
+def test_dish_garden_tray_label_follows_the_tray():
+    from services import floor_sheets as FS
+    assert FS.tray_label(1014045331, "Dish Garden", 4, 24) == "6 pack tray"      # 6in promo garden
+    assert FS.tray_label(1014503463, "Dish Garden", 3, 6) == "2 pack tray"       # 8in
+    assert FS.tray_label(1014503463, "Dish Garden", 0, 0) == "2 pack tray"
+    assert FS.product_items("3001179", {"code_names": PP.CODE_NAMES}, set()) == ("Dish Garden", "6 Inch Kit")
