@@ -275,6 +275,7 @@ body{background:var(--x-bg);}
     <button type="button" class="xtab" data-x="exc" onclick="xGo('exc')">Exceptions <span class="xbadge zero" id="xExcBadge">0</span></button>
     <button type="button" class="xtab" data-x="cl" onclick="xGo('cl')">Carts &amp; Loads</button>
     <button type="button" class="xtab" data-x="xst" onclick="xGo('xst')">Stores</button>
+    <button type="button" class="xtab" data-x="xsk" onclick="xGo('xsk')" title="Every Home Depot SKU: prices, promo status, sales and rank">SKUs</button>
     <button type="button" class="xtab" data-x="xbld" onclick="xGo('xbld')">Builds</button>
     <button type="button" class="xtab" data-x="xrep" onclick="xGo('xrep')">Reports</button>
     <button type="button" class="xtab" data-x="xhist" onclick="xGo('xhist')">History</button>
@@ -372,6 +373,24 @@ body{background:var(--x-bg);}
     <div class="xtools"><input class="xinput" id="stQ" type="search" placeholder="Search store #, name, city, merchant, cross dock or restriction" aria-label="Search stores" oninput="X.st.page=0;xRenderSt()"></div>
     <div id="stBody"><div class="xempty">Loading stores&hellip;</div></div>
     <div class="xnote">Grades show past performance and service. They set test size and risk tolerance but never override what a SKU actually sells (Sec 11.4). Conversion is the share of the last delivery sold within 13 weeks; below 60% the engine stops, reduces or tests (Sec 11.3).</div>
+  </div>
+</div>
+</div>
+
+<!-- ===== IPR ENGINE V2: SKUS ===== -->
+<div id="screen-xsk" class="screen xs">
+<div class="xwrap">
+  <div class="xpanel">
+    <div class="xph"><h2>Home Depot SKUs</h2><span class="sub">Every SKU we sell to Home Depot: prices, whether it is on an ad or promotion, how it sells, and whether the engine will order it. Click a SKU for detail.</span>
+      <span class="act"><span class="xsmall xmuted" id="skAsOf"></span></span></div>
+    <div id="skTiles"></div>
+    <div class="xchips" id="skChips"></div>
+    <div class="xtools" id="skTools"><input class="xinput" id="skQ" type="search" placeholder="Search SKU #, name, family, program or UPC" aria-label="Search SKUs" oninput="X.sk.page=0;xRenderSk()">
+      <select class="xinput" id="skFam" aria-label="Product family" style="flex:0 1 220px" onchange="xSkFam(this.value)"><option value="">All families</option></select>
+      <span style="margin-left:auto;display:flex;gap:6px"><button type="button" class="xbtn xbtn-s xbtn-sm" onclick="xSkCsv()"><i class="bi bi-download"></i> Download list</button>
+      <button type="button" class="xbtn xbtn-s xbtn-sm" onclick="xLoadSk(true)" title="Re-read sales and prices"><i class="bi bi-arrow-clockwise"></i> Refresh</button></span></div>
+    <div id="skBody"><div class="xempty">Loading SKUs&hellip;</div></div>
+    <div class="xnote">Rank is on units sold at the register in the last 13 weeks. Shipping efficiency is units sold divided by units delivered in the same 13 weeks. Register dollars are what shoppers paid at Home Depot, so an average register price under the retail price means markdowns or an ad price. Promo status comes from the Home Depot ad calendar and the Promotions list.</div>
   </div>
 </div>
 </div>
@@ -5771,6 +5790,260 @@ xGo=function(n){_xGo3(n);if(n==='xlimbo')xLoadLimbo();if(n==='xpol')xLoadEmails(
 var _xBoot3=xBoot;
 xBoot=async function(){await _xBoot3();xLimboCount();
   if(/^#limbo/.test(location.hash||''))xGo('xlimbo');};   /* the link in the leadership release email */
+</script>
+
+<script>
+/* ===== IPR Engine v2 shell, round 5 (2026-12-03): SKUs tab. ASCII only.
+   ## Screen contract: SKUs (list)
+   - Purpose: every Home Depot SKU in one place: prices, promo / ad status, sales, rank,
+     and whether the engine will order it.
+   - Primary action: find a SKU and open it. Secondary: download the list.
+   - Data: GET /api/skus/ (one call, cached a few minutes server side).
+   - States: loading, error with retry, empty filter, sources missing (named in a banner).
+   - Permissions: any signed-in user reads.
+   ## Screen contract: SKU profile
+   - Purpose: one SKU, everything an order writer needs, full width.
+   - Primary action: judge the SKU; Edit SKU for order writers and above.
+   - Data: the list row + GET /api/skus/{id}; PUT /api/skus/{id}/edit.
+   - Permissions: active + UPC = order writer and above; prices + family = manager or admin
+     (server enforced). Changes apply from the next engine run and are logged. */
+X_V2.push('xsk');
+X.sk={data:null,rows:null,view:null,page:0,chip:'all',fam:'',sort:'rank',dir:1,cur:null,det:null,saving:false};
+
+function xSkPct(v,d){return v==null?'&mdash;':Number(v).toFixed(d==null?0:d)+'%';}
+function xSkMoney(v){return v==null?'<span class="xwhy">no price</span>':'$'+Number(v).toFixed(2);}
+function xSkTrend(t){if(t==null)return '';var up=t>=0;return ' <span class="xsmall" style="color:var('+(up?'--x-ok-fg':'--x-bad-fg')+')" title="Against the 13 weeks before">'+(up?'&#9650;':'&#9660;')+' '+Math.abs(Math.round(t))+'%</span>';}
+function xSkPromoTag(p){p=p||{};var tone={on_ad:'ok',promotion:'ok',coming:'info'}[p.state]||'';
+  var tip='';
+  if(p.state==='on_ad'){var a=p.ads_now[0];tip=(a.ad||'')+' '+a.start+' to '+a.end+(a.ad_retail?' at $'+Number(a.ad_retail).toFixed(2):'')+(a.confirmed?'':' (not confirmed yet)');}
+  else if(p.state==='promotion')tip=p.promotions.map(function(x){return x.name;}).join(', ');
+  else if(p.state==='coming'){var c=p.ads_coming[0];tip=(c.ad||'')+' starts '+c.start;}
+  var extra=p.state==='coming'&&p.ads_coming[0]?' '+xDate(p.ads_coming[0].start):(p.state==='on_ad'&&p.ads_now[0]&&p.ads_now[0].ad_retail?' $'+Number(p.ads_now[0].ad_retail).toFixed(2):'');
+  return '<span class="xtag '+tone+'" title="'+escH(tip)+'">'+escH(p.label||'Not on promo')+extra+'</span>';}
+function xSkEngTag(e){e=e||{};return '<span class="xtag '+escH(e.tone||'')+'" title="'+escH(e.why||'')+'">'+escH(e.label||'')+'</span>';}
+function xSkOnPromo(r){return r.promo&&(r.promo.state==='on_ad'||r.promo.state==='promotion');}
+function xSkBlocked(r){return r.engine&&r.engine.tone==='bad';}
+function xSkNoPrice(r){return r.wholesale==null||r.retail==null;}
+var X_SK_CHIPS=[['all','All',function(){return true;}],
+  ['promo','On promo now',xSkOnPromo],
+  ['coming','Ad coming',function(r){return r.promo&&r.promo.ads_coming&&r.promo.ads_coming.length>0;}],
+  ['nopromo','Not on promo',function(r){return !xSkOnPromo(r);}],
+  ['selling','Selling (13 wk)',function(r){return r.u13>0;}],
+  ['blocked','Engine cannot order',xSkBlocked],
+  ['noprice','Missing a price',xSkNoPrice],
+  ['inactive','Inactive',function(r){return !r.active;}]];
+
+async function xLoadSk(force){
+  var body=document.getElementById('skBody');
+  if(X.sk.rows&&!force){if(!X.sk.cur)xRenderSk();return;}
+  if(body)body.innerHTML='<div class="xempty"><span class="spinner-border spinner-border-sm me-2"></span>Loading SKUs&hellip;</div>';
+  try{
+    X.sk.data=await api('/api/skus/'+(force?'?refresh=true':''));
+    X.sk.rows=X.sk.data.rows||[];X.sk.page=0;X.sk.cur=null;
+    xRenderSk();
+  }catch(e){if(body)body.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not load SKUs: '+escH(xErrText(e))+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadSk(true)">Try again</button></span></div>';}
+}
+function xSkChip(k){X.sk.chip=k;X.sk.page=0;xRenderSk();}
+function xSkFam(v){X.sk.fam=v;X.sk.page=0;xRenderSk();}
+function xSkPage(d){X.sk.page+=d;xRenderSk();}
+function xSkSort(k){if(X.sk.sort===k)X.sk.dir=-X.sk.dir;else{X.sk.sort=k;X.sk.dir=(k==='rank'||k==='description'||k==='sku_id')?1:-1;}X.sk.page=0;xRenderSk();}
+function xSkFiltered(){
+  var q=(document.getElementById('skQ')||{}).value||'',f=X_SK_CHIPS.filter(function(c){return c[0]===X.sk.chip;})[0]||X_SK_CHIPS[0];
+  var rows=X.sk.rows.filter(function(r){return f[2](r)&&(!X.sk.fam||r.ipr_family===X.sk.fam)&&
+    xMatch(q,[r.sku_id,r.description||'',r.ipr_family||'',r.family||'',r.group||'',r.program||'',r.upc||'',(r.promo||{}).label||'',(r.engine||{}).label||'']);});
+  var k=X.sk.sort,dir=X.sk.dir;
+  rows.sort(function(a,b){var x=a[k],y=b[k];
+    if(x==null&&y==null)return (a.rank||1e9)-(b.rank||1e9);if(x==null)return 1;if(y==null)return -1;
+    if(typeof x==='string'||typeof y==='string')return String(x).localeCompare(String(y))*dir;
+    return (x-y)*dir||((a.rank||1e9)-(b.rank||1e9));});
+  return rows;
+}
+function xRenderSk(){
+  X.sk.cur=null;
+  var body=document.getElementById('skBody'),ch=document.getElementById('skChips'),tiles=document.getElementById('skTiles'),tools=document.getElementById('skTools');
+  if(!body||!X.sk.rows)return;
+  var all=X.sk.rows,D=X.sk.data||{},cnt=function(fn){return all.filter(fn).length;};
+  if(tools)tools.style.display='';
+  if(tiles)tiles.innerHTML=
+    (D.missing&&D.missing.length?'<div class="xbanner warn" style="margin:12px 16px 0"><i class="bi bi-exclamation-triangle"></i><span>Not loaded, so those columns are blank: '+escH(D.missing.join(', '))+'.</span></div>':'')+
+    '<div class="xobj">'+
+      xTile('SKUs',xN(all.length),xN(cnt(function(r){return r.active;}))+' active')+
+      xTile('On promo now',xN(cnt(xSkOnPromo)),'on a Home Depot ad or in a promotion',cnt(xSkOnPromo)?'ok':'')+
+      xTile('Ads coming',xN(cnt(X_SK_CHIPS[2][2])),'start within 8 weeks')+
+      xTile('Selling',xN(cnt(function(r){return r.u13>0;})),'sold in the last 13 weeks')+
+      xTile('Engine cannot order',xN(cnt(xSkBlocked)),'no family, no packing or excluded',cnt(xSkBlocked)?'warn':'')+
+      xTile('Missing a price',xN(cnt(xSkNoPrice)),'wholesale or Home Depot retail',cnt(xSkNoPrice)?'warn':'')+
+    '</div>';
+  if(ch)ch.innerHTML=X_SK_CHIPS.map(function(c){var on=X.sk.chip===c[0];
+      return '<button class="xchip'+(on?' on':'')+'" aria-pressed="'+on+'" onclick="xSkChip(\''+c[0]+'\')">'+escH(c[1])+' '+xN(cnt(c[2]))+'</button>';}).join('');
+  var sel=document.getElementById('skFam');
+  if(sel&&sel.options.length<=1)sel.innerHTML='<option value="">All families</option>'+(D.families||[]).map(function(f){return '<option value="'+escH(f)+'">'+escH(f)+'</option>';}).join('');
+  if(sel)sel.value=X.sk.fam;
+  var sub=document.getElementById('skAsOf');
+  if(sub)sub.innerHTML='Sales through <b>'+(D.sales_through?xDate(D.sales_through):'&mdash;')+'</b>'+(D.snapshot_date?' &middot; store on-hand as of <b>'+xDate(D.snapshot_date)+'</b>':'');
+  var rows=xSkFiltered();X.sk.view=rows;
+  if(!rows.length){body.innerHTML='<div class="xempty">Nothing matches.</div>';return;}
+  var pages=Math.max(1,Math.ceil(rows.length/X_PAGE));if(X.sk.page>=pages)X.sk.page=pages-1;if(X.sk.page<0)X.sk.page=0;
+  var pg=rows.slice(X.sk.page*X_PAGE,(X.sk.page+1)*X_PAGE);
+  var th=function(k,label,cls,tip){var on=X.sk.sort===k;
+    return '<th class="'+(cls||'')+'" style="cursor:pointer" tabindex="0" role="button" title="'+escH(tip||'Sort by '+label)+'" aria-sort="'+(on?(X.sk.dir>0?'ascending':'descending'):'none')+'" onclick="xSkSort(\''+k+'\')" onkeydown="if(event.key===\'Enter\')xSkSort(\''+k+'\')">'+escH(label)+(on?(X.sk.dir>0?' &#9650;':' &#9660;'):'')+'</th>';};
+  body.innerHTML='<div class="xscroll"><table class="xdata"><thead><tr>'+
+    th('rank','Rank','r','Rank on units sold in the last 13 weeks')+th('description','SKU')+
+    th('wholesale','Wholesale','r')+th('retail','HD retail','r')+th('margin_pct','HD margin','r x-hide-sm','Home Depot margin at full retail')+
+    '<th>Promo</th>'+th('u13','13 wk units','r')+th('stores13','Stores selling','r x-hide-sm')+
+    th('efficiency','Shipping efficiency','x-hide-sm','Units sold / units delivered, last 13 weeks')+'<th>Engine</th></tr></thead><tbody>'+
+    pg.map(function(r,i){var ef=r.efficiency;
+      return '<tr class="x-row" tabindex="0" onclick="xSkOpen('+(X.sk.page*X_PAGE+i)+')" onkeydown="if(event.key===\'Enter\')xSkOpen('+(X.sk.page*X_PAGE+i)+')"'+(r.active?'':' style="opacity:.6"')+'>'+
+        '<td class="r">'+(r.rank?'<b>#'+xN(r.rank)+'</b>'+(r.family_rank?'<div class="xwhy">#'+xN(r.family_rank)+' in family</div>':''):'<span class="xwhy">&mdash;</span>')+'</td>'+
+        '<td><b>'+escH(r.sku_id)+'</b> '+escH(sn(r.description||''))+(r.active?'':' <span class="xtag">Inactive</span>')+'<div class="xwhy">'+escH(r.ipr_family)+(r.program?' &middot; '+escH(r.program):'')+'</div></td>'+
+        '<td class="r">'+xSkMoney(r.wholesale)+'</td><td class="r">'+xSkMoney(r.retail)+'</td>'+
+        '<td class="r x-hide-sm">'+xSkPct(r.margin_pct)+'</td>'+
+        '<td>'+xSkPromoTag(r.promo)+(r.below_retail_pct>=10?'<div class="xwhy" title="Average register price against the Home Depot retail price">selling '+Math.round(r.below_retail_pct)+'% under retail</div>':'')+'</td>'+
+        '<td class="r">'+xN(Math.round(r.u13))+xSkTrend(r.trend_pct)+'</td>'+
+        '<td class="r x-hide-sm">'+xN(r.stores13)+'</td>'+
+        '<td class="x-hide-sm">'+(ef!=null?'<div style="display:flex;gap:6px;align-items:center"><div class="xhbar" style="flex:1"><i style="width:'+Math.min(100,ef*100).toFixed(0)+'%;background:'+(ef<0.6?'var(--x-bad-fg)':'var(--x-chart-1)')+'"></i></div><span class="xnum xsmall">'+Math.round(ef*100)+'%</span></div>':'<span class="xwhy">no deliveries</span>')+'</td>'+
+        '<td>'+xSkEngTag(r.engine)+'</td></tr>';}).join('')+
+    '</tbody></table></div>'+xPager(rows.length,X.sk.page,'xSkPage');
+}
+function xSkCsv(){
+  var rows=X.sk.view||[];if(!rows.length){toast('Nothing to export','warn');return;}
+  var q=function(v){return v==null?'':'"'+String(v).replace(/"/g,'""')+'"';},D=X.sk.data||{};
+  var hdr=['Rank','Rank in family','SKU','Description','Family','Program','UPC','Active','Wholesale','HD retail','HD margin %','Promo status','Ad or promotion','Ad retail','Avg register price','13 wk units','Prior 13 wk units','Trend %','4 wk units','13 wk register $','YTD units','YTD register $','Stores selling','13 wk units delivered','Shipping efficiency %','On hand at stores','Dumped 13 wk','Units in latest run','Engine status','Why'];
+  var lines=[hdr.join(',')].concat(rows.map(function(r){var p=r.promo||{},a=(p.ads_now||[])[0]||(p.ads_coming||[])[0]||{},pn=(p.promotions||[]).map(function(x){return x.name;}).join('; ');
+    return [r.rank,r.family_rank,r.sku_id,q(r.description),q(r.ipr_family),q(r.program),q(r.upc),r.active?'Yes':'No',r.wholesale,r.retail,r.margin_pct,q(p.label),q(a.ad||pn),a.ad_retail,r.realized_price,Math.round(r.u13),Math.round(r.u13_prev),r.trend_pct,Math.round(r.u4),Math.round(r.d13),Math.round(r.ytd_units),Math.round(r.ytd_dollars),r.stores13,Math.round(r.del13),r.efficiency==null?'':Math.round(r.efficiency*100),r.on_hand,r.dumped13,r.run_units,q((r.engine||{}).label),q((r.engine||{}).why)].map(function(v){return v==null?'':v;}).join(',');}));
+  var blob=new Blob([lines.join('\n')],{type:'text/csv'}),u=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=u;a.download='home_depot_skus_'+String(D.sales_through||'').slice(0,10)+'.csv';a.click();URL.revokeObjectURL(u);
+}
+
+/* ---------- SKU profile ---------- */
+function xSkOpen(i){var r=(X.sk.view||[])[i];if(r)xSkProfile(r);}
+function xSkBack(){X.sk.cur=null;xRenderSk();window.scrollTo(0,0);}
+function xSkProfile(r){
+  X.sk.cur=r;X.sk.det=null;
+  var body=document.getElementById('skBody'),ch=document.getElementById('skChips'),tiles=document.getElementById('skTiles'),tools=document.getElementById('skTools');
+  if(!body)return;
+  if(tiles)tiles.innerHTML='';if(tools)tools.style.display='none';
+  if(ch)ch.innerHTML='<button class="xchip" onclick="xSkBack()"><i class="bi bi-arrow-left"></i> All SKUs</button>';
+  var D=X.sk.data||{},p=r.promo||{},ef=r.efficiency;
+  body.innerHTML=
+    '<div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;padding:14px 16px 4px">'+
+      '<div style="font-size:22px;font-weight:700">'+escH(r.sku_id)+' &middot; '+escH(sn(r.description||''))+'</div>'+
+      '<div class="xmuted">'+escH([r.ipr_family,r.program,r.size].filter(Boolean).join(' / '))+(r.upc?' &middot; UPC '+escH(r.upc):'')+'</div>'+
+      (r.active?'':'<span class="xtag">Inactive</span>')+xSkPromoTag(p)+xSkEngTag(r.engine)+
+      '<span style="margin-left:auto">'+(canRole('order_writer')?'<button class="xbtn xbtn-s xbtn-sm" onclick="xSkEdit()"><i class="bi bi-pencil"></i> Edit SKU</button>':'')+'</span></div>'+
+    '<div class="xwhy" style="padding:0 16px 6px">'+escH((r.engine||{}).why||'')+'</div>'+
+    '<div id="skpEdit"></div>'+
+    '<div class="xobj" style="padding:8px 16px">'+
+      xTile('Rank',r.rank?'#'+xN(r.rank):'&mdash;',r.rank?'of '+xN(r.rank_of)+' selling SKUs':'nothing sold in 13 weeks')+
+      xTile('Rank in family',r.family_rank?'#'+xN(r.family_rank):'&mdash;',r.family_rank?'of '+xN(r.family_rank_of)+' in '+escH(r.ipr_family):'')+
+      xTile('13 wk units',xN(Math.round(r.u13))+xSkTrend(r.trend_pct),xN(Math.round(r.u4))+' in the last 4 weeks')+
+      xTile('13 wk register $',xUsd(r.d13),'what shoppers paid at Home Depot')+
+      xTile('Year to date',xN(Math.round(r.ytd_units))+' u',xUsd(r.ytd_dollars)+' at the register')+
+      xTile('Wholesale',r.wholesale==null?'&mdash;':'$'+Number(r.wholesale).toFixed(2),'our price to Home Depot',r.wholesale==null?'warn':'')+
+      xTile('HD retail',r.retail==null?'&mdash;':'$'+Number(r.retail).toFixed(2),r.margin_pct!=null?xSkPct(r.margin_pct)+' Home Depot margin':'',r.retail==null?'warn':'')+
+      xTile('Avg register price',r.realized_price==null?'&mdash;':'$'+Number(r.realized_price).toFixed(2),r.below_retail_pct?Math.round(r.below_retail_pct)+'% under retail (markdowns or ad price)':(r.realized_price!=null?'at full retail':'no priced sales'),r.below_retail_pct>=10?'warn':'')+
+      xTile('Stores selling',xN(r.stores13),'<span id="skpStoresOf">in the last 13 weeks</span>')+
+      xTile('Shipping efficiency',ef==null?'&mdash;':Math.round(ef*100)+'%',xN(Math.round(r.u13))+' sold / '+xN(Math.round(r.del13))+' delivered, 13 wk',ef!=null&&ef<0.6?'bad':'')+
+      xTile('On hand at stores',r.on_hand==null?'&mdash;':xN(r.on_hand),r.stores_on_hand!=null?'in '+xN(r.stores_on_hand)+' stores'+(D.snapshot_date?', '+xDate(D.snapshot_date):''):'')+
+      xTile('Dumped, 13 wk',r.dumped13==null?'&mdash;':xN(r.dumped13),'units thrown out at stores')+
+      xTile('Latest run',xN(r.run_units)+' u',r.run_stores?'to '+xN(r.run_stores)+' stores'+(D.run?', ship week '+escH(String(D.run.shipping_week).slice(0,10)):''):'not on the latest run')+
+      xTile('Tray pack',r.units_per_tray?xN(r.units_per_tray)+' / tray':'&mdash;',r.trays_per_shelf?xN(r.trays_per_shelf)+' trays per shelf':'no packing set-up',r.units_per_tray?'':'warn')+
+    '</div>'+
+    '<div class="xgrid2" style="padding:0 16px 8px">'+
+      '<div class="xpanel"><div class="xph"><h2>Weekly sales, last 26 weeks</h2><span class="sub">Units sold at the register per week, all stores.</span></div><div id="skpWk"><div class="xempty">Loading&hellip;</div></div></div>'+
+      '<div class="xpanel"><div class="xph"><h2>Ads and promotions</h2><span class="sub">From the Home Depot ad calendar and the Promotions list.</span></div><div id="skpAds"><div class="xempty">Loading&hellip;</div></div></div>'+
+    '</div>'+
+    '<div class="xgrid2" style="padding:0 16px 8px">'+
+      '<div class="xpanel"><div class="xph"><h2>By region, last 13 weeks</h2><span class="sub">Where it sells.</span></div><div id="skpReg"><div class="xempty">Loading&hellip;</div></div></div>'+
+      '<div class="xpanel"><div class="xph"><h2>Top stores, last 13 weeks</h2><span class="sub">The 15 stores that sold the most.</span></div><div id="skpTop"><div class="xempty">Loading&hellip;</div></div></div>'+
+    '</div>'+
+    '<div class="xpanel" style="margin:0 16px 16px"><div class="xph"><h2>Change history</h2><span class="sub">Every edit made on this screen: who, when, why, before and after.</span></div><div id="skpHist"><div class="xempty">Loading&hellip;</div></div></div>';
+  window.scrollTo(0,0);
+  xSkFill(r.sku_id);
+}
+var X_SK_FIELD={active:'Active',upc:'UPC',wholesale_price_whl:'Wholesale price',retail_price:'HD retail price',ipr_family:'Product family'};
+async function xSkFill(id){
+  var live=function(){return X.sk.cur&&String(X.sk.cur.sku_id)===String(id);};
+  var set=function(el,html){var e=document.getElementById(el);if(e&&live())e.innerHTML=html;};
+  try{
+    var d=await api('/api/skus/'+id);if(!live())return;X.sk.det=d;
+    if(d.stores_total)set('skpStoresOf','of '+xN(d.stores_total)+' active stores');
+    var wk=d.weekly||[],mx=1;wk.forEach(function(w){mx=Math.max(mx,w.units||0);});
+    set('skpWk',wk.length?'<div style="display:flex;align-items:flex-end;gap:3px;height:110px;padding:10px 16px 2px">'+
+        wk.map(function(w){return '<div title="Week of '+escH(String(w.week).slice(0,10))+': '+xN(Math.round(w.units))+' u in '+xN(w.stores)+' stores" style="flex:1;min-height:3px;border-radius:2px 2px 0 0;background:var(--x-chart-1);height:'+Math.max(3,Math.round((w.units||0)/mx*100))+'%"></div>';}).join('')+'</div>'+
+        '<div class="xwhy" style="display:flex;justify-content:space-between;padding:2px 16px 10px"><span>'+xDate(wk[0].week)+'</span><span>peak '+xN(Math.round(mx))+' u</span><span>'+xDate(wk[wk.length-1].week)+'</span></div>'
+      :'<div class="xempty">No register sales in the last 26 weeks.</div>');
+    var ads=(d.ads||[]),pr=(d.promotions||[]);
+    set('skpAds',(ads.length||pr.length)?'<div class="xscroll"><table class="xdata"><thead><tr><th>What</th><th>When</th><th>Where</th><th class="r">Ad retail</th><th></th></tr></thead><tbody>'+
+        pr.map(function(p){return '<tr><td>'+escH(p.name)+'<div class="xwhy">Promotion</div></td><td>'+(p.start?xDate(p.start):'open')+' &ndash; '+(p.end?xDate(p.end):'open')+'</td><td>'+escH((p.regions||[]).join(', ')||'All')+'</td><td class="r">&mdash;</td><td>'+(p.is_active?'<span class="xtag ok">Active</span>':'<span class="xtag">Off</span>')+'</td></tr>';}).join('')+
+        ads.map(function(a){return '<tr><td>'+escH(a.ad||'')+'<div class="xwhy">'+escH(a.type||'Ad')+(a.by==='family'?' &middot; whole family':'')+'</div></td><td>'+xDate(a.start)+' &ndash; '+xDate(a.end)+'</td><td>'+escH(a.region||'All')+'</td><td class="r">'+(a.ad_retail?'$'+Number(a.ad_retail).toFixed(2):'&mdash;')+'</td><td>'+(a.live?'<span class="xtag ok">Live now</span>':'')+(a.confirmed?'':' <span class="xtag warn">Not confirmed</span>')+'</td></tr>';}).join('')+
+        '</tbody></table></div>':'<div class="xempty">Not on any ad or promotion on file.</div>');
+    var rg=d.regions||[],tot=0;rg.forEach(function(x){tot+=x.units||0;});
+    set('skpReg',rg.length?'<div class="xscroll"><table class="xdata"><thead><tr><th>Region</th><th class="r">Units</th><th>Share</th><th class="r">Stores</th></tr></thead><tbody>'+
+        rg.map(function(x){var sh=tot?x.units/tot:0;return '<tr><td>'+escH(x.region)+'</td><td class="r">'+xN(Math.round(x.units))+'</td><td><div style="display:flex;gap:6px;align-items:center"><div class="xhbar" style="flex:1"><i style="width:'+(sh*100).toFixed(0)+'%;background:var(--x-chart-1)"></i></div><span class="xnum xsmall">'+Math.round(sh*100)+'%</span></div></td><td class="r">'+xN(x.stores)+'</td></tr>';}).join('')+
+        '</tbody></table></div>':'<div class="xempty">No sales in the last 13 weeks.</div>');
+    var tp=d.top_stores||[];
+    set('skpTop',tp.length?'<div class="xscroll" style="max-height:360px;overflow-y:auto"><table class="xdata"><thead><tr><th>Store</th><th>Region</th><th class="r">Units</th><th class="r">Register $</th></tr></thead><tbody>'+
+        tp.map(function(x){return '<tr><td><b>'+escH(x.store_id)+'</b> <span class="xwhy">'+escH(sn(x.store_name||''))+(x.city?', '+escH(x.city):'')+(x.state?' '+escH(x.state):'')+'</span></td><td>'+escH(x.region||'')+'</td><td class="r">'+xN(Math.round(x.units))+'</td><td class="r">'+xUsd(x.dollars)+'</td></tr>';}).join('')+
+        '</tbody></table></div>':'<div class="xempty">No sales in the last 13 weeks.</div>');
+    var hs=d.history||[];
+    set('skpHist',hs.length?'<div class="xscroll"><table class="xdata"><thead><tr><th>When</th><th>Who</th><th>What changed</th><th>Why</th></tr></thead><tbody>'+
+        hs.map(function(h){var a=h.action||{},c=a.changes||{};
+          return '<tr><td style="white-space:nowrap">'+escH(xWhen(h.created_at))+'</td><td>'+escH(h.user_email||'')+'</td><td>'+(Object.keys(c).map(function(f){return escH(X_SK_FIELD[f]||f)+': '+escH(c[f].old==null?'none':String(c[f].old))+' &rarr; <b>'+escH(c[f]['new']==null?'none':String(c[f]['new']))+'</b>';}).join('<br>')||escH(a.note||''))+'</td><td>'+escH(a.reason||'')+'</td></tr>';}).join('')+
+        '</tbody></table></div>':'<div class="xempty">No changes made on this screen yet.</div>');
+  }catch(e){
+    ['skpWk','skpAds','skpReg','skpTop','skpHist'].forEach(function(el){set(el,'<div class="xbanner bad" style="margin:10px 16px"><span>Did not load: '+escH(xErrText(e))+'</span><button class="xbtn xbtn-s xbtn-sm" style="margin-left:auto" onclick="xSkProfile(X.sk.cur)">Try again</button></div>');});
+  }
+}
+
+/* ---------- edit ---------- */
+function xSkEditClose(){var e=document.getElementById('skpEdit');if(e)e.innerHTML='';}
+function xSkEdit(){
+  var r=X.sk.cur,e=document.getElementById('skpEdit');if(!r||!e)return;
+  if(e.innerHTML){xSkEditClose();return;}
+  var mg=canRole('manager'),dis=mg?'':' disabled title="Only a manager or admin can change this"';
+  var fams=((X.sk.data||{}).families||[]).filter(function(f){return f!=='Unmapped';});
+  e.innerHTML='<div class="xpanel" style="margin:6px 16px 10px"><div class="xph"><h2>Edit SKU '+escH(r.sku_id)+'</h2><span class="sub">Changes apply from the next engine run and are logged with your name.</span></div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:12px 20px;padding:12px 16px;align-items:flex-end">'+
+    '<label style="margin:0;font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="skeActive"'+(r.active?' checked':'')+'> Active</label>'+
+    '<label style="margin:0;font-size:12px">UPC<br><input class="xinput" id="skeUpc" type="text" inputmode="numeric" maxlength="14" style="width:150px" value="'+escH(r.upc||'')+'"></label>'+
+    '<label style="margin:0;font-size:12px">Wholesale price ($)<br><input class="xinput" id="skeWhl" type="number" min="0.01" step="0.01" style="width:110px" value="'+(r.wholesale==null?'':Number(r.wholesale).toFixed(2))+'"'+dis+'></label>'+
+    '<label style="margin:0;font-size:12px">HD retail price ($)<br><input class="xinput" id="skeRet" type="number" min="0.01" step="0.01" style="width:110px" value="'+(r.retail==null?'':Number(r.retail).toFixed(2))+'"'+dis+'></label>'+
+    '<label style="margin:0;font-size:12px">Product family<br><select class="xinput" id="skeFam"'+dis+'>'+(r.ipr_family==='Unmapped'?'<option value="">(none yet)</option>':'')+fams.map(function(f){return '<option value="'+escH(f)+'"'+(f===r.ipr_family?' selected':'')+'>'+escH(f)+'</option>';}).join('')+'</select></label>'+
+    '<label style="margin:0;font-size:12px;flex:1 1 260px">Why (required)<br><input class="xinput" id="skeWhy" type="text" maxlength="300" style="width:100%"></label>'+
+    '<span style="margin-left:auto;display:flex;gap:6px"><button class="xbtn xbtn-p xbtn-sm" id="skeSave" onclick="xSkEditSave()">Save</button><button class="xbtn xbtn-s xbtn-sm" onclick="xSkEditClose()">Cancel</button></span></div>'+
+    '<div class="xwhy" style="padding:0 16px 12px">'+(mg?'Prices feed every dollar total the engine reports. The product family decides which stores and shelves the SKU can go to; choosing one here also marks it approved.':'Prices and the product family can only be changed by a manager or admin.')+
+      ' Leaving a SKU out of routine orders is a policy: Policies &gt; excluded SKUs.</div></div>';
+}
+async function xSkEditSave(){
+  var r=X.sk.cur;if(!r||X.sk.saving)return;
+  var g=function(id){return document.getElementById(id);},why=g('skeWhy').value.trim(),body={reason:why};
+  if(why.length<3){toast('Say why in a few words. It goes in the change history.','warning');return;}
+  if(g('skeActive').checked!==!!r.active)body.active=g('skeActive').checked;
+  if(g('skeUpc').value.trim()!==String(r.upc||''))body.upc=g('skeUpc').value.trim();
+  if(canRole('manager')){
+    var w=parseFloat(g('skeWhl').value),t=parseFloat(g('skeRet').value),f=g('skeFam').value;
+    if(g('skeWhl').value!==''&&(isNaN(w)||w<=0)){toast('Wholesale price must be above 0.','warning');return;}
+    if(g('skeRet').value!==''&&(isNaN(t)||t<=0)){toast('HD retail price must be above 0.','warning');return;}
+    if(!isNaN(w)&&w!==r.wholesale)body.wholesale_price_whl=w;
+    if(!isNaN(t)&&t!==r.retail)body.retail_price=t;
+    if(f&&f!==r.ipr_family)body.ipr_family=f;
+  }
+  if(Object.keys(body).length<2){toast('Nothing changed.','info');return;}
+  if(body.active===false&&!confirm('Mark SKU '+r.sku_id+' inactive? It drops out of the promotion and scenario pickers.'))return;
+  X.sk.saving=true;var b=g('skeSave');if(b){b.disabled=true;b.textContent='Saving...';}
+  try{
+    await api('/api/skus/'+r.sku_id+'/edit',{method:'PUT',body:JSON.stringify(body)});
+    X.sk.saving=false;toast('SKU '+r.sku_id+' saved. Applies from the next engine run.','success');
+    var id=r.sku_id;X.sk.data=await api('/api/skus/?refresh=true');X.sk.rows=X.sk.data.rows||[];
+    var nr=X.sk.rows.filter(function(x){return String(x.sku_id)===String(id);})[0];
+    if(nr)xSkProfile(nr);else xRenderSk();
+  }catch(e){X.sk.saving=false;if(b){b.disabled=false;b.textContent='Save';}toast('Not saved: '+xErrText(e),'danger');}
+}
+
+/* ---------- wiring ---------- */
+var _xGo4=xGo;
+xGo=function(n){_xGo4(n);if(n==='xsk')xLoadSk();};
 </script>
 
 </body>

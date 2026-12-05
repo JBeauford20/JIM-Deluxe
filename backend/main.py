@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pathlib import Path
 
 from db import init_pool
-from routers import availability, orders, carts, engine, stores, exports, auth, ai_explanations, in_transit, store_status, routing, config_editor, promotions, scenarios, packing, manifest, permanent_carts, concurrency, ipr, dsm, store_master, review
+from routers import availability, orders, carts, engine, stores, exports, auth, ai_explanations, in_transit, store_status, routing, config_editor, promotions, scenarios, packing, manifest, permanent_carts, concurrency, ipr, dsm, store_master, review, skus
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -61,6 +61,7 @@ app.include_router(ipr.router,                prefix="/api/ipr",          tags=[
 app.include_router(dsm.router,                prefix="/api/dsm",          tags=["DSM Portal"])
 app.include_router(store_master.router,       prefix="/api/store-master", tags=["Store Master"])
 app.include_router(review.router,             prefix="/api/review",       tags=["Order review & emails"])
+app.include_router(skus.router,               prefix="/api/skus",         tags=["SKUs"])
 
 @app.get("/api/health")
 def health():
