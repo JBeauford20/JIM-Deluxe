@@ -218,6 +218,26 @@ body{background:var(--x-bg);}
 .xbadge{margin-left:4px;}
 .xbadge.zero{background:var(--x-tag-bg);color:var(--x-muted);}
 .xtab.on .xbadge.zero{background:rgba(255,255,255,.25);color:#fff;}
+.xgrp{position:relative;}
+.xgrp.end .xcmenu{left:auto;right:0;}
+.xcmenu{max-height:min(70vh,560px);overflow-y:auto;}
+.xgcur{font-weight:600;}
+.xmi{display:flex;align-items:center;gap:9px;width:100%;border:0;background:transparent;text-align:left;padding:8px 16px;font-size:13px;font-weight:500;color:var(--x-text);cursor:pointer;white-space:nowrap;}
+.xmi:hover{background:var(--x-hover);}
+.xmi.active{background:var(--x-accent-tint);color:var(--x-accent-hover);font-weight:600;}
+.xmi:focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px;}
+.xmi .bi{color:var(--x-muted);font-size:14px;}
+.xmi .xbadge{margin-left:auto;}
+.xcm-d{border-top:1px solid var(--x-border-soft);margin:6px 0;}
+.fxrow{display:grid;grid-template-columns:150px 1fr 230px;gap:6px 12px;align-items:center;padding:6px 16px;font-size:13px;}
+.fxbar{display:flex;gap:2px;height:18px;}
+.fxbar i{display:block;height:100%;border-radius:3px;min-width:2px;}
+.fxbar .b0,.fxkey .b0{background:#9db3a6;}.fxbar .b1,.fxkey .b1{background:var(--x-accent);}
+.fxkey{display:flex;gap:16px;flex-wrap:wrap;padding:10px 16px 2px;font-size:12px;color:var(--x-text-3);}
+.fxkey i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px;}
+.fxnum{font-variant-numeric:tabular-nums;color:var(--x-text-3);}
+.fxscroll{overflow-x:auto;}
+@media (max-width:640px){.fxrow{grid-template-columns:1fr;gap:3px;}.xtabs{position:relative;}.xgrp{position:static;}.xgrp .xcmenu,.xgrp.end .xcmenu{left:0;right:0;top:calc(100% + 6px);min-width:0;}}
 .xpipe{display:flex;gap:4px;overflow-x:auto;padding:0 16px 12px;}
 .xpp{flex:0 0 auto;font-size:11px;font-weight:600;padding:4px 11px;border-radius:999px;border:1.5px solid var(--x-border);color:var(--x-faint);background:#fff;white-space:nowrap;}
 .xpp.done{border-color:var(--x-ok-fg);color:var(--x-ok-fg);background:var(--x-ok-bg);}
@@ -272,22 +292,35 @@ body{background:var(--x-bg);}
   </div>
   <nav class="xtabs" aria-label="Main">
     <button type="button" class="xtab on" data-x="tw" aria-current="page" onclick="xGo('tw')">This Week</button>
-    <button type="button" class="xtab" data-x="exc" onclick="xGo('exc')">Exceptions <span class="xbadge zero" id="xExcBadge">0</span></button>
     <button type="button" class="xtab" data-x="cl" onclick="xGo('cl')">Carts &amp; Loads</button>
-    <button type="button" class="xtab" data-x="xst" onclick="xGo('xst')">Stores</button>
-    <button type="button" class="xtab" data-x="xsk" onclick="xGo('xsk')" title="Every Home Depot SKU: prices, promo status, sales and rank">SKUs</button>
-    <button type="button" class="xtab" data-x="xbld" onclick="xGo('xbld')">Builds</button>
-    <button type="button" class="xtab" data-x="xrep" onclick="xGo('xrep')">Reports</button>
-    <button type="button" class="xtab" data-x="xhist" onclick="xGo('xhist')">History</button>
-    <button type="button" class="xtab" data-x="xappr" onclick="xGo('xappr')">Approvals <span class="xbadge zero" id="xApprBadge">0</span></button>
     <button type="button" class="xtab" data-x="xlimbo" onclick="xGo('xlimbo')" title="Orders written and waiting for leadership sign-off">In Limbo <span class="xbadge zero" id="xLimboBadge">0</span></button>
+    <button type="button" class="xtab" data-x="xappr" onclick="xGo('xappr')">Approvals <span class="xbadge zero" id="xApprBadge">0</span></button>
+    <div class="xgrp xclassic" id="xgPm">
+      <button type="button" class="xtab xgbtn" aria-haspopup="true" aria-expanded="false" aria-controls="xgPmMenu" onclick="xGrpToggle(event,this)">Program Manager<span class="xgcur"></span> <i class="bi bi-chevron-down"></i></button>
+      <div class="xcmenu" id="xgPmMenu" role="menu" hidden>
+        <button type="button" class="xmi" role="menuitem" data-x="xst" data-l="Stores" title="Every store: grade, sales and delivery history" onclick="xGo('xst')"><i class="bi bi-shop"></i>Stores</button>
+        <button type="button" class="xmi" role="menuitem" data-x="xsk" data-l="SKUs" title="Every Home Depot SKU: prices, promo status, sales and rank" onclick="xGo('xsk')"><i class="bi bi-upc-scan"></i>SKUs</button>
+        <button type="button" class="xmi" role="menuitem" data-x="xbld" data-l="Builds" title="Promotions, special orders and cart builds" onclick="xGo('xbld')"><i class="bi bi-boxes"></i>Builds</button>
+      </div>
+    </div>
+    <div class="xgrp xclassic" id="xgFr">
+      <button type="button" class="xtab xgbtn" aria-haspopup="true" aria-expanded="false" aria-controls="xgFrMenu" onclick="xGrpToggle(event,this)">Forecasts &amp; Reports<span class="xgcur"></span> <i class="bi bi-chevron-down"></i></button>
+      <div class="xcmenu" id="xgFrMenu" role="menu" hidden>
+        <button type="button" class="xmi" role="menuitem" data-x="xfc" data-l="Forecasts" title="What the engine expects to sell, by order" onclick="xGo('xfc')"><i class="bi bi-graph-up-arrow"></i>Forecasts</button>
+        <button type="button" class="xmi" role="menuitem" data-x="xrep" data-l="Reports" title="Demand, plan against demand, and what sold" onclick="xGo('xrep')"><i class="bi bi-file-earmark-bar-graph"></i>Reports</button>
+        <button type="button" class="xmi" role="menuitem" data-x="xhist" data-l="Order History" title="Every order written" onclick="xGo('xhist')"><i class="bi bi-clock-history"></i>Order History</button>
+      </div>
+    </div>
     <span class="sep"></span>
-    <button type="button" class="xtab alt" data-x="xpol" onclick="xGo('xpol')">Policies</button>
-    <button type="button" class="xtab alt" onclick="window.open('/dsm','_blank')" title="Store lookup, visits and alerts for District Sales Managers (Sec 26)">DSM Portal <i class="bi bi-box-arrow-up-right"></i></button>
-    <div class="xclassic">
-      <button type="button" class="xtab alt" id="xClassicBtn" aria-haspopup="true" aria-expanded="false" aria-controls="xCMenu" onclick="xToggleClassic(event)">Classic <i class="bi bi-chevron-down"></i></button>
+    <div class="xgrp xclassic end" id="xCG">
+      <button type="button" class="xtab xgbtn" id="xClassicBtn" aria-haspopup="true" aria-expanded="false" aria-controls="xCMenu" onclick="xGrpToggle(event,this)">Settings<span class="xgcur"></span> <span class="xbadge" id="xSetBadge" hidden title="Open exceptions">0</span> <i class="bi bi-chevron-down"></i></button>
       <div class="xcmenu" id="xCMenu" role="menu" hidden onclick="if(event.target.closest('.nl'))xCloseClassic()">
-        <div class="xcm-h">Classic screens (unchanged)</div>
+        <button type="button" class="xmi" role="menuitem" data-x="xpol" data-l="Policies" title="The rules the engine follows" onclick="xGo('xpol')"><i class="bi bi-sliders"></i>Policies</button>
+        <button type="button" class="xmi" role="menuitem" data-x="exc" data-l="Exceptions" title="Stores and lines the engine held or changed" onclick="xGo('exc')"><i class="bi bi-exclamation-triangle"></i>Exceptions <span class="xbadge zero" id="xExcBadge">0</span></button>
+        <div class="xcm-d"></div>
+        <button type="button" class="xmi" role="menuitem" onclick="window.open('/dsm','_blank')" title="Store lookup, visits and alerts for District Sales Managers (Sec 26)"><i class="bi bi-box-arrow-up-right"></i>DSM Portal</button>
+        <div class="xcm-d"></div>
+        <div class="xcm-h">Classic screens</div>
         <span class="nl" onclick="go('week',this)"><i class="bi bi-house me-1"></i>Week (classic home)</span>
         <span class="nl" onclick="go('activeplans',this);loadActivePlans()"><i class="bi bi-people me-1"></i>Active Plans</span>
         <span class="nl" id="nl-oc" onclick="go('ordercreate',this)" style="display:none"><i class="bi bi-pencil-square me-1"></i>Order Environment</span>
@@ -433,6 +466,17 @@ body{background:var(--x-bg);}
     </div>
     <div id="r-body"><div class="xempty">Run the engine on This Week to see reports.</div></div>
   </div>
+</div>
+</div>
+
+<!-- ===== IPR ENGINE V2: FORECASTS ===== -->
+<div id="screen-xfc" class="screen xs">
+<div class="xwrap">
+  <div class="xpanel">
+    <div class="xph"><h2>Forecasts</h2><span class="sub">What the engine expects each order to sell. These are the forecasts made when the order was written, shown in one place.</span>
+      <span class="act"><label class="xwhy" for="fxPick">Order</label><select class="xinput" id="fxPick" aria-label="Order" onchange="xLoadFx(this.value)"></select></span></div>
+  </div>
+  <div id="fxBody"><div class="xpanel"><div class="xempty">Loading forecasts&hellip;</div></div></div>
 </div>
 </div>
 
@@ -6044,6 +6088,163 @@ async function xSkEditSave(){
 /* ---------- wiring ---------- */
 var _xGo4=xGo;
 xGo=function(n){_xGo4(n);if(n==='xsk')xLoadSk();};
+</script>
+
+<script>
+/* ===== IPR Engine v2 shell, round 6 (2026-12-04): grouped navigation + Forecasts tab. ASCII only.
+   Top row: This Week, Carts & Loads, In Limbo, Approvals, then three menus:
+     Program Manager      Stores, SKUs, Builds
+     Forecasts & Reports  Forecasts, Reports, Order History
+     Settings             Policies, Exceptions, DSM Portal, classic screens
+   ## Screen contract: Forecasts
+   - Purpose: the forecasts the engine already makes for an order, in one place.
+   - Primary action: pick an order and read its forecast. Nothing here changes an order.
+   - Data: GET /api/ipr/runs (picker) + GET /api/ipr/runs/{id}/summary (saved with the order). */
+
+/* ---------- grouped navigation ---------- */
+function xGrpCloseAll(){
+  document.querySelectorAll('.xgrp .xcmenu').forEach(function(m){
+    if(m.hidden)return;m.hidden=true;
+    var b=m.parentNode.querySelector('.xgbtn');if(b)b.setAttribute('aria-expanded','false');});
+}
+function xGrpToggle(ev,b){
+  if(ev)ev.stopPropagation();
+  var m=b.parentNode.querySelector('.xcmenu');if(!m)return;
+  var wasOpen=!m.hidden;xGrpCloseAll();if(wasOpen)return;
+  m.hidden=false;b.setAttribute('aria-expanded','true');
+  m.style.position='';m.style.left='';m.style.right='';m.style.top='';m.style.minWidth='';   /* phone layout is in the stylesheet */
+  var f=m.querySelector('.xmi,.nl:not([style*="display: none"]):not([style*="display:none"])');if(f)f.focus();
+}
+/* the older Classic menu functions now drive the same menus */
+xCloseClassic=function(){xGrpCloseAll();};
+xToggleClassic=function(ev){xGrpToggle(ev,document.getElementById('xClassicBtn'));};
+document.addEventListener('keydown',function(e){
+  if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;
+  var m=e.target&&e.target.closest?e.target.closest('.xgrp .xcmenu'):null;if(!m)return;
+  var items=Array.prototype.slice.call(m.querySelectorAll('.xmi,.nl')).filter(function(i){return i.offsetParent!==null;});
+  var k=items.indexOf(e.target);if(k<0)return;e.preventDefault();
+  items[(k+(e.key==='ArrowDown'?1:items.length-1))%items.length].focus();
+});
+
+var _xNavSync6=xNavSync;
+xNavSync=function(n){
+  _xNavSync6(n);
+  document.querySelectorAll('.xgrp').forEach(function(g){
+    var cur='';
+    g.querySelectorAll('.xmi[data-x]').forEach(function(i){
+      var on=i.getAttribute('data-x')===n;i.classList.toggle('active',on);
+      i.setAttribute('aria-current',on?'page':'false');if(on)cur=i.getAttribute('data-l')||'';});
+    if(!cur&&g.id==='xCG'&&X_V2.indexOf(n)<0)cur='Classic';
+    var b=g.querySelector('.xgbtn'),c=g.querySelector('.xgcur');
+    if(b)b.classList.toggle('on',!!cur);
+    if(c)c.textContent=cur?': '+cur:'';
+  });
+};
+
+/* Exceptions now sits inside Settings: keep its count visible on the Settings button. */
+var _xExcBadge6=xExcBadge;
+xExcBadge=function(){
+  _xExcBadge6();
+  var a=document.getElementById('xExcBadge'),b=document.getElementById('xSetBadge');if(!a||!b)return;
+  b.textContent=a.textContent;b.hidden=a.classList.contains('zero');
+};
+
+/* ---------- Forecasts ---------- */
+X_V2.push('xfc');
+X.fx={id:null,sum:null};
+function xFxPct(v){return (v===null||v===undefined||isNaN(v))?'&mdash;':Math.round(Number(v)*100)+'%';}
+function xFxStatus(r){var s=String(r.status||'');return (s==='exported'||s==='released'||s==='shipped')?'Released':(s==='draft'?'Draft':s);}
+function xFxPanel(title,sub,inner){return '<div class="xpanel"><div class="xph"><h2>'+escH(title)+'</h2>'+(sub?'<span class="sub">'+escH(sub)+'</span>':'')+'</div>'+inner+'</div>';}
+
+async function xLoadFx(id){
+  var body=document.getElementById('fxBody'),pick=document.getElementById('fxPick');if(!body)return;
+  if(!X.runs){try{X.runs=await api('/api/ipr/runs?limit=60');}catch(e){X.runs=null;}}
+  var runs=(X.runs||[]).filter(function(r){return r.engine_version==='v2'&&!xIsCancelled(r.status);});
+  id=id||X.fx.id||X.run||(runs[0]&&runs[0].id)||null;
+  if(pick){
+    pick.innerHTML=runs.map(function(r){
+      return '<option value="'+escH(r.id)+'"'+(String(r.id)===String(id)?' selected':'')+'>Ship week '+escH(String(r.shipping_week||'').slice(0,10))+' - '+escH(xFxStatus(r))+' - '+xN(r.stores_served)+' stores</option>';}).join('');
+    pick.disabled=!runs.length;
+  }
+  if(!id){body.innerHTML='<div class="xpanel"><div class="xempty">No order has been written yet. Forecasts appear here once the engine writes an order on This Week.</div></div>';return;}
+  if(String(id)===String(X.run)&&X.ipr){X.fx={id:id,sum:X.ipr};}
+  else if(String(X.fx.id)!==String(id)||!X.fx.sum){
+    body.innerHTML='<div class="xpanel"><div class="xempty"><span class="spinner-border spinner-border-sm me-2"></span>Loading forecasts&hellip;</div></div>';
+    try{X.fx={id:id,sum:await api('/api/ipr/runs/'+id+'/summary')};}
+    catch(e){X.fx={id:null,sum:null};
+      body.innerHTML='<div class="xbanner bad"><span>Could not load this order\'s forecasts: '+escH(xErrText(e))+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadFx(\''+escH(id)+'\')">Try again</button></span></div>';return;}
+  }
+  xRenderFx();
+}
+
+function xRenderFx(){
+  var body=document.getElementById('fxBody'),R=X.fx.sum||{},S=R.ipr_summary;
+  if(!S){body.innerHTML='<div class="xpanel"><div class="xempty">This order has no saved forecast.</div></div>';return;}
+  var O=R.sales_outlook||{},obj=S.objective||{},bu=obj.bottom_up||{},sf=S.shipment_forecast||{},pr=S.production||{},ad=S.ad_calendar||{};
+  var h='';
+
+  /* headline */
+  var gap=(O.goal!=null&&O.expected!=null)?O.expected-O.goal:null;
+  h+='<div class="xpanel"><div class="xph"><h2>Next week at a glance</h2><span class="sub">Ship week '+xDate(R.shipping_week)+(S.arrival?' &middot; arrives about '+xDate(S.arrival):'')+' &middot; sales through '+xDate(R.sales_cutoff_date)+'</span></div><div class="xobj">'+
+    xTile('Expected weekly sales',xUsd(O.expected),O.goal!=null?(gap>=0?xUsd(gap)+' over':xUsd(-gap)+' under')+' the '+xUsd(O.goal)+' floor':'',gap==null?'':(gap>=0?'hero':'warn'))+
+    xTile('Without this order',xUsd(O.baseline),O.last_week_actual!=null?'last full week sold '+xUsd(O.last_week_actual):'')+
+    xTile('Added by this order',xUsd(O.added),O.plan_wholesale!=null?'order value '+xUsd(O.plan_wholesale):'')+
+    xTile('Sold within 35 days',xFxPct(sf.sellthrough35),sf.sold35_wholesale!=null?xUsd(sf.sold35_wholesale)+' of '+xUsd(sf.routine_wholesale)+' shipped':'projected share of this order')+
+    xTile('Store demand if fully stocked',xUsd(O.demand_forecast),'per week, every need filled')+
+    '</div></div>';
+
+  /* week by week */
+  var w1=bu.with_order_by_week||[],w0=bu.without_order_by_week||[];
+  if(w1.length){
+    var mx=Math.max.apply(null,w1.concat(w0).concat([1]));
+    var rows=w1.map(function(v,i){var b=Number(w0[i])||0,a=Math.max(0,(Number(v)||0)-b);
+      return '<div class="fxrow"><div><b>Week '+(i+1)+'</b>'+(i===0?' <span class="xwhy">arrival week</span>':'')+'</div>'+
+        '<div class="fxbar" role="img" aria-label="Week '+(i+1)+': '+xUsdT(v)+' with this order, '+xUsdT(b)+' without"><i class="b0" style="width:'+(b/mx*100).toFixed(1)+'%"></i><i class="b1" style="width:'+(a/mx*100).toFixed(1)+'%"></i></div>'+
+        '<div class="fxnum"><b style="color:var(--x-text)">'+xUsd(v)+'</b> with &middot; '+xUsd(b)+' without</div></div>';}).join('');
+    h+=xFxPanel('Sales by week after the order arrives','Wholesale dollars. Each store and SKU sells at its own weekly rate until its stock runs out.',
+      '<div class="fxkey"><span><i class="b0"></i>Stock already in stores</span><span><i class="b1"></i>Added by this order</span></div>'+rows+
+      '<div class="xwhy" style="padding:8px 16px 12px">Over these '+w1.length+' weeks the order adds '+xUsd(bu.added_35_days)+' in sales, '+xFxPct(bu.added_35_day_sellthrough)+' of its '+xUsd(bu.order_value)+' value.</div>');
+  }
+
+  /* by grade */
+  var bg=sf.by_dts_grade||{},gk=['AA','A','B','C','D'].filter(function(g){return bg[g];});
+  if(gk.length){
+    h+=xFxPanel('Sell-through by store grade','Share of this order each grade is projected to sell in 35 days.',
+      '<div class="fxscroll"><table class="xdata"><thead><tr><th>Grade</th><th class="r">Stores</th><th class="r">Shipped</th><th class="r">Sold in 35 days</th><th style="width:40%"></th></tr></thead><tbody>'+
+      gk.map(function(g){var x=bg[g],p=Number(x.sellthrough35)||0;
+        return '<tr><td><b>'+g+'</b></td><td class="r">'+xN(x.stores)+'</td><td class="r">'+xUsd(x.wholesale)+'</td><td class="r"><b>'+xFxPct(p)+'</b></td>'+
+          '<td><div class="xhbar"><i style="width:'+Math.min(100,p*100).toFixed(0)+'%;background:'+(p>=0.6?'var(--x-accent)':'var(--x-warn-border)')+'"></i></div></td></tr>';}).join('')+
+      '</tbody></table></div><div class="xwhy" style="padding:8px 16px 12px">The target is 60% sold. Amber bars are below it.</div>');
+  }
+
+  /* demand against supply */
+  var fam=pr.by_family||{},fk=Object.keys(fam).filter(function(k){var f=fam[k];return (f.weekly_demand_usd||0)>0||(f.shipped_units||0)>0;})
+    .sort(function(a,b){return (fam[b].weekly_demand_usd||0)-(fam[a].weekly_demand_usd||0);});
+  if(fk.length){
+    var T=pr.totals||{};
+    var frow=function(name,f,tot){var need=Number(f.need_units)||0,sh=Number(f.shipped_units)||0,p=need?Math.min(1,sh/need):null;
+      return '<tr'+(tot?' class="tot"':'')+'><td>'+escH(name)+'</td><td class="r">'+xUsd(f.weekly_demand_usd)+'</td><td class="r">'+xN(need)+'</td><td class="r">'+xN(f.available_units)+'</td><td class="r">'+xN(sh)+'</td>'+
+        '<td class="r"'+((f.short_units||0)>0?' style="color:var(--x-bad-fg)"':'')+'>'+xN(f.short_units)+'</td><td class="r">'+xN(f.surplus_units)+'</td>'+
+        '<td style="min-width:120px"><div style="display:flex;gap:8px;align-items:center"><div class="xhbar" style="flex:1"><i style="width:'+(p==null?0:(p*100).toFixed(0))+'%;background:var(--x-accent)"></i></div><span class="fxnum" style="width:36px;text-align:right">'+(p==null?'&mdash;':xFxPct(p))+'</span></div></td></tr>';};
+    h+=xFxPanel('Demand against supply, by product family','Units stores need this week before any rule holds them back, against what was available and what is shipping.',
+      '<div class="fxscroll"><table class="xdata"><thead><tr><th>Family</th><th class="r">Weekly demand</th><th class="r">Units needed</th><th class="r">Available</th><th class="r">Shipping</th><th class="r">Short</th><th class="r">Left over</th><th>Need filled</th></tr></thead><tbody>'+
+      fk.map(function(k){return frow(k,fam[k]);}).join('')+(T.need_units!=null?frow('All families',T,true):'')+'</tbody></table></div>');
+  }
+
+  /* ads */
+  var adRows=[];
+  [['shipping_this_week','Shipping this week'],['live_at_arrival','Live at arrival'],['coming','Coming']].forEach(function(g){
+    (ad[g[0]]||[]).forEach(function(a){adRows.push('<tr><td><span class="xtag">'+g[1]+'</span></td><td><b>'+escH(a.ad||'')+'</b></td><td>'+escH(a.item||'')+'</td><td>'+escH(a.division||a.region||'All')+'</td><td>'+xDate(a.start)+' to '+xDate(a.end)+'</td><td class="r">'+xN(a.unit_need)+'</td><td>'+escH((a.ship_weeks||[]).map(function(d){return String(d).slice(5,10).replace('-','/');}).join(', '))+'</td></tr>');});});
+  if(adRows.length){
+    h+=xFxPanel('Home Depot ads this order feeds','From the ad calendar: what each ad needs and when it has to ship.',
+      '<div class="fxscroll"><table class="xdata"><thead><tr><th>Status</th><th>Ad</th><th>Item</th><th>Division</th><th>Ad dates</th><th class="r">Units needed</th><th>Ship weeks</th></tr></thead><tbody>'+adRows.join('')+'</tbody></table></div>');
+  }
+  body.innerHTML=h;
+}
+
+/* ---------- wiring ---------- */
+var _xGo6=xGo;
+xGo=function(n){_xGo6(n);xGrpCloseAll();if(n==='xfc')xLoadFx();};
 </script>
 
 </body>
