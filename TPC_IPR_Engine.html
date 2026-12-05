@@ -5661,6 +5661,7 @@ function xRenderLimbo(){
       '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="xsmall xmuted" style="min-width:74px">Sign-off</span>'+(so||'<span class="xsmall xmuted">No order reviewers are set up.</span>')+'</div>'+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="xsmall xmuted" style="min-width:74px">Documents</span>'+docs+
         '<button class="xbtn xbtn-p xbtn-sm" id="lbd-'+o.id+'-all" onclick="xLimboDoc(\''+o.id+'\',\'all\')"><i class="bi bi-file-earmark-zip"></i>Download all</button></div>'+
+      '<div id="lbr-'+o.id+'"></div>'+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+
         (d.can.sign?'<button class="xbtn xbtn-p xbtn-sm" onclick="xLimboAsk(\''+o.id+'\',\'approved\')"><i class="bi bi-check2"></i>'+(mine&&mine.verdict==='approved'?'Approve again':'Approve')+'</button>'+
           '<button class="xbtn xbtn-d xbtn-sm" onclick="xLimboAsk(\''+o.id+'\',\'changes_requested\')">Request changes</button>':'<span class="xsmall xmuted">Sign-off is done by the order reviewers.</span>')+
@@ -6245,6 +6246,145 @@ function xRenderFx(){
 /* ---------- wiring ---------- */
 var _xGo6=xGo;
 xGo=function(n){_xGo6(n);xGrpCloseAll();if(n==='xfc')xLoadFx();};
+</script>
+
+<script>
+/* ===== IPR Engine v2 shell, round 7 (2026-12-04): routing check on In Limbo. ASCII only.
+   ## Screen contract: routing check (a row on each In Limbo order)
+   - Purpose: routing pastes or uploads how they plan to load the trucks; the engine tests the
+     plan against the order: drops per truck against the limit, carts per truck, stores missing
+     from either side, and what to do about a truck that is over.
+   - Primary action: Check this plan. It is a check only: the order and its loads do not change.
+   - Data: GET/POST /api/review/runs/{id}/routing-check, POST .../routing-check/workbook. */
+X.rc={open:{},data:{},text:{},busy:{}};
+function xRcOrderHead(o){var d=X.rc.data[o.id];if(d&&!d.none&&!d.error)return {summary:d.summary,max_drops:d.max_drops,at:d.at,by:d.by,source:d.source};return o.routing_check||null;}
+function xRcSrc(s){return s==='paste'?'pasted rows':s==='workbook'?'the routing workbook':s==='imported'?'the imported routing':'';}
+function xRcTag(h){
+  if(!h||!h.summary)return '<span class="xtag">Not checked yet</span>';
+  var s=h.summary,t='';
+  t+=s.over_drops?'<span class="xtag bad">'+s.over_drops+' of '+s.trucks+' trucks over '+h.max_drops+' drops</span>':'<span class="xtag ok">'+s.trucks+' trucks, none over '+h.max_drops+' drops</span>';
+  var nr=(s.stores_on_order||0)-(s.stores_routed||0);
+  if(nr>0)t+='<span class="xtag warn">'+nr+' '+(nr===1?'store':'stores')+' not on a truck</span>';
+  if(s.over_carts)t+='<span class="xtag warn">'+s.over_carts+' over '+'45 carts</span>';
+  return t;
+}
+function xRcRow(o){
+  var d=X.lb.data||{can:{}},el=document.getElementById('lbr-'+o.id);if(!el)return;
+  var h=xRcOrderHead(o),open=!!X.rc.open[o.id],can=!!d.can.route;
+  el.innerHTML='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="xsmall xmuted" style="min-width:74px">Routing</span>'+xRcTag(h)+
+    (h&&h.at?'<span class="xwhy">checked '+xCT(h.at)+(h.by?' by '+escH(h.by):'')+'</span>':(h&&h.source==='imported'?'<span class="xwhy">from the imported routing</span>':''))+
+    '<button class="xbtn xbtn-s xbtn-sm" aria-expanded="'+open+'" onclick="xRcToggle(\''+o.id+'\')"><i class="bi bi-truck"></i>'+(open?'Hide routing check':(h?'Open routing check':(can?'Check a load plan':'Open routing check')))+'</button></div>'+
+    '<div id="lbrp-'+o.id+'" '+(open?'':'hidden')+' style="margin:0 0 12px;padding:12px;border:1px solid var(--x-border-soft);border-radius:8px;background:var(--x-surface-2)"></div>';
+  if(open)xRcPanel(o.id);
+}
+function xRcToggle(id){X.rc.open[id]=!X.rc.open[id];var o=xLimboOrder(id);if(o)xRcRow(o);
+  if(X.rc.open[id]&&X.rc.data[id]===undefined)xRcLoad(id);}
+async function xRcLoad(id){
+  try{X.rc.data[id]=await api('/api/review/runs/'+id+'/routing-check');}
+  catch(e){X.rc.data[id]={error:xErrText(e)};}
+  var o=xLimboOrder(id);if(o)xRcRow(o);
+}
+function xRcPanel(id){
+  var el=document.getElementById('lbrp-'+id),d=X.lb.data||{can:{}},r=X.rc.data[id],busy=X.rc.busy[id];if(!el)return;
+  var h='';
+  if(d.can.route){
+    h+='<label class="xsmall" for="lbrt-'+id+'" style="font-weight:600;display:block;margin-bottom:4px">Paste the load plan from the routing sheet</label>'+
+      '<textarea id="lbrt-'+id+'" class="form-control form-control-sm" rows="5" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12px" oninput="X.rc.text[\''+id+'\']=this.value" placeholder="Store&#9;Load&#9;Drop&#9;Ship Date&#9;Delivery Date&#10;4186&#9;50-W5&#9;1&#9;12/10/2026&#9;12/11/2026&#10;...">'+escH(X.rc.text[id]||'')+'</textarea>'+
+      '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">'+
+        '<button class="xbtn xbtn-p xbtn-sm" '+(busy?'disabled':'')+' onclick="xRcCheck(\''+id+'\')"><i class="bi bi-check2-circle"></i>'+(busy?'Checking&hellip;':'Check this plan')+'</button>'+
+        '<label class="xbtn xbtn-s xbtn-sm" style="margin:0;cursor:pointer"><i class="bi bi-upload"></i>Or upload the routing workbook<input type="file" accept=".xlsx" hidden '+(busy?'disabled':'')+' onchange="xRcUpload(\''+id+'\',this)"></label>'+
+        '<span class="xwhy">Copy the rows with their header: Store and Load are needed; Drop, Carts and dates are used when present. This is a check only. It does not change the order or its loads.</span></div>';
+  }
+  if(r==null)h+='<div class="xempty">Loading the last check&hellip;</div>';
+  else if(r.error)h+='<div class="xbanner bad" style="margin:10px 0 0" role="alert"><i class="bi bi-x-circle"></i><span>'+escH(r.error)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xRcLoad(\''+id+'\')">Try again</button></span></div>';
+  else if(r.none)h+='<div class="xempty">No load plan has been checked for this order yet.'+(d.can.route?'':' The routing team pastes it here.')+'</div>';
+  else h+=xRcResult(id,r);
+  el.innerHTML=h;
+}
+function xRcStore(s){return '<b>'+escH(s.store_id)+'</b> '+escH(s.name||'')+(s.state?' <span class="xwhy">'+escH((s.city?s.city+', ':'')+s.state)+'</span>':'');}
+function xRcResult(id,r){
+  var s=r.summary||{},L=r.max_drops,trucks=(r.trucks||[]).slice().sort(function(a,b){return b.drops-a.drops||String(a.load).localeCompare(String(b.load));});
+  var mx=Math.max.apply(null,trucks.map(function(t){return t.drops;}).concat([L]));
+  var h='<div style="margin-top:'+((X.lb.data||{can:{}}).can.route?'14':'0')+'px;display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap"><b>Result</b>'+
+    '<span class="xwhy">'+(r.at?'Checked '+xCT(r.at)+(r.by?' by '+escH(r.by):'')+' from ':'From ')+escH(xRcSrc(r.source))+(r.filename?' ('+escH(r.filename)+')':'')+
+      (r.saved===false&&r.source!=='imported'?' &middot; not saved: the routing check table has not been added to the database yet':'')+'</span>'+
+    '<span style="margin-left:auto"><button class="xbtn xbtn-s xbtn-sm" onclick="xRcCopy(\''+id+'\')"><i class="bi bi-clipboard"></i>Copy summary</button></span></div>';
+  if(r.rows_skipped)h+='<div class="xwhy" style="margin-top:4px">'+xN(r.rows_skipped)+' pasted '+(r.rows_skipped===1?'row was':'rows were')+' skipped (no store number or load)'+((r.skipped_examples||[]).length?': '+escH(r.skipped_examples.slice(0,2).join(' ; ')):'')+'</div>';
+  h+='<div class="xobj" style="padding:10px 0">'+
+    xTile('Trucks',xN(s.trucks),xN(s.drops)+' drops, '+xN(s.carts)+' carts')+
+    xTile('Over '+L+' drops',xN(s.over_drops),s.at_limit?s.at_limit+' more at exactly '+L:'',s.over_drops?'bad':'ok')+
+    xTile('Most drops on a truck',xN(s.worst_drops),'limit '+L,s.worst_drops>L?'bad':'')+
+    xTile('Carts per drop',s.carts_per_drop==null?'&mdash;':s.carts_per_drop,'a full truck at '+L+' drops needs '+s.carts_per_drop_needed,(s.carts_per_drop||0)<s.carts_per_drop_needed?'warn':'')+
+    xTile('Stores not on a truck',xN((r.not_routed||[]).length),xN(s.stores_routed)+' of '+xN(s.stores_on_order)+' routed',(r.not_routed||[]).length?'warn':'')+'</div>';
+  h+='<div class="xscroll" style="background:var(--x-surface);border:1px solid var(--x-border-soft);border-radius:8px"><table class="xdata"><thead><tr><th>Truck</th><th>Ships</th><th class="r">Drops</th><th style="width:30%"></th><th class="r">Stores</th><th class="r">Carts</th><th class="r">Carts per drop</th></tr></thead><tbody>'+
+    trucks.map(function(t){var over=t.over_drops>0;
+      return '<tr><td><b>'+escH(t.load)+'</b>'+(t.cross_dock_groups?' <span class="xwhy">'+t.cross_dock_groups+' cross dock</span>':'')+'</td><td>'+(t.ship?escH(String(t.ship).slice(0,10)):'&mdash;')+'</td>'+
+        '<td class="r"><b'+(over?' style="color:var(--x-bad-fg)"':'')+'>'+t.drops+'</b></td>'+
+        '<td><div style="display:flex;gap:8px;align-items:center"><div class="xhbar" style="flex:1" role="img" aria-label="'+t.drops+' drops, limit '+L+'"><i style="width:'+(t.drops/mx*100).toFixed(0)+'%;background:'+(over?'var(--x-bad-fg)':t.drops===L?'var(--x-warn-border)':'var(--x-accent)')+'"></i></div>'+
+          (over?'<span class="xtag bad">'+t.over_drops+' over</span>':t.drops===L?'<span class="xtag warn">at limit</span>':'')+'</div></td>'+
+        '<td class="r">'+t.stores+'</td><td class="r"'+(t.over_carts?' style="color:var(--x-bad-fg)"':'')+'>'+t.carts+(t.over_carts?' <span class="xwhy">over 45</span>':'')+'</td><td class="r">'+(t.carts_per_drop==null?'&mdash;':t.carts_per_drop)+'</td></tr>';}).join('')+'</tbody></table></div>';
+  trucks.filter(function(t){return t.fix;}).forEach(function(t){var f=t.fix;
+    h+='<div style="margin-top:12px;padding:12px;border:1px solid var(--x-bad-border);border-radius:8px;background:var(--x-surface)">'+
+      '<b>'+escH(t.load)+' is '+t.over_drops+' '+(t.over_drops===1?'drop':'drops')+' over</b> <span class="xwhy">'+t.drops+' drops, '+t.carts+' carts</span>'+
+      (f.hold.length?'<div class="xsmall" style="margin-top:8px"><b>Suggested fix: hold '+(f.hold.length===1?'this stop':'these '+f.hold.length+' stops')+' to next week.</b> The smallest single-store stops on the truck, lowest grade first.</div>'+
+        '<div class="xscroll"><table class="xdata" style="margin-top:4px"><thead><tr><th>Store to hold</th><th>Grade</th><th class="r">Carts</th><th class="r">Order value</th></tr></thead><tbody>'+
+        f.hold.map(function(x){return '<tr><td>'+xRcStore(x)+'</td><td>'+escH(x.grade||'')+'</td><td class="r">'+x.carts+'</td><td class="r">'+xUsdFull(x.value)+'</td></tr>';}).join('')+
+        '</tbody></table></div><div class="xsmall" style="margin-top:6px">That brings the truck to <b>'+f.drops_after+' drops</b> and frees <b>'+f.carts_freed+' '+(f.carts_freed===1?'cart':'carts')+'</b> ('+xUsdFull(f.value_held)+' of product held).'+
+        ((f.refill||[]).length?' Stores staying on this truck that could take the freed carts: '+f.refill.map(function(x){return '<b>'+escH(x.store_id)+'</b> ('+escH(x.grade||'?')+', '+x.carts+(x.carts===1?' cart':' carts')+')';}).join(', ')+'.':'')+'</div>':'')+
+      (f.short_by>0?'<div class="xsmall" style="margin-top:6px;color:var(--x-bad-fg)">'+(f.hold.length?'Still ':'')+f.short_by+' '+(f.short_by===1?'drop':'drops')+' over after that: the other drops are cross dock groups, so routing has to move stops to another truck.</div>':'')+
+      ((f.trucks_with_room||[]).length?'<div class="xsmall" style="margin-top:6px"><b>Or routing moves stops instead.</b> Trucks in the same region with room: '+f.trucks_with_room.map(function(o){return '<b>'+escH(o.load)+'</b> ('+o.spare_drops+(o.spare_drops===1?' drop':' drops')+' and '+o.spare_carts+(o.spare_carts===1?' cart':' carts')+' spare'+(o.ship?', ships '+escH(String(o.ship).slice(0,10)):'')+')';}).join(', ')+'.</div>'
+        :'<div class="xsmall xmuted" style="margin-top:6px">No other truck in this region has both drops and carts to spare.</div>')+'</div>';});
+  if((r.not_routed||[]).length)h+='<div class="xbanner warn" style="margin:12px 0 0"><i class="bi bi-exclamation-triangle-fill"></i><span><b>'+r.not_routed.length+' '+(r.not_routed.length===1?'store on the order is':'stores on the order are')+' not on any truck:</b> '+r.not_routed.slice(0,40).map(function(x){return escH(x.store_id)+' ('+x.carts+')';}).join(', ')+(r.not_routed.length>40?' and '+(r.not_routed.length-40)+' more':'')+'. Carts in brackets.</span></div>';
+  if((r.not_in_order||[]).length)h+='<div class="xbanner warn" style="margin:12px 0 0"><i class="bi bi-exclamation-triangle-fill"></i><span><b>'+r.not_in_order.length+' '+(r.not_in_order.length===1?'store in the plan is':'stores in the plan are')+' not on this order:</b> '+r.not_in_order.slice(0,60).map(escH).join(', ')+(r.not_in_order.length>60?' and more':'')+'.</span></div>';
+  var notes=[];
+  if((s.no_drop_numbers||[]).length)notes.push('No Drop numbers for '+s.no_drop_numbers.length+' '+(s.no_drop_numbers.length===1?'truck':'trucks')+' ('+s.no_drop_numbers.slice(0,8).map(escH).join(', ')+'): each store was counted as its own drop, so cross docks are not recognised there.');
+  if((r.split_stops||[]).length)notes.push(r.split_stops.length+' '+(r.split_stops.length===1?'store is':'stores are')+' split across two trucks: '+r.split_stops.slice(0,20).map(escH).join(', ')+'.');
+  notes.push('Stores that share a Drop number on a truck (a cross dock) count as one drop.');
+  h+='<div class="xwhy" style="margin-top:10px">'+notes.join(' ')+'</div>';
+  return h;
+}
+async function xRcDone(id,p){
+  X.rc.busy[id]=true;xRcPanel(id);
+  try{var r=await p;X.rc.data[id]=r;var s=r.summary||{};
+    toast(s.over_drops?s.over_drops+' of '+s.trucks+' trucks are over '+r.max_drops+' drops':'All '+s.trucks+' trucks are at or under '+r.max_drops+' drops',s.over_drops?'warn':'ok');
+  }catch(e){toast(xErrText(e),'err');}
+  X.rc.busy[id]=false;var o=xLimboOrder(id);if(o)xRcRow(o);
+}
+function xRcCheck(id){
+  var t=document.getElementById('lbrt-'+id),txt=(t&&t.value||'').trim();
+  if(txt.length<3){toast('Paste the load plan first','warn');if(t)t.focus();return;}
+  X.rc.text[id]=t.value;
+  xRcDone(id,api('/api/review/runs/'+id+'/routing-check',{method:'POST',body:JSON.stringify({text:t.value})}));
+}
+function xRcUpload(id,inp){
+  var f=inp.files&&inp.files[0];if(!f)return;var fd=new FormData();fd.append('file',f);
+  xRcDone(id,apiUpload('/api/review/runs/'+id+'/routing-check/workbook',fd));
+}
+function xRcCopy(id){
+  var r=X.rc.data[id],o=xLimboOrder(id);if(!r||!r.summary)return;var s=r.summary,L=r.max_drops,out=[];
+  out.push('Routing check, ship week of '+(o?String(o.shipping_week).slice(0,10):''));
+  out.push(s.trucks+' trucks, '+s.drops+' drops, '+s.carts+' carts. '+(s.over_drops?s.over_drops+' over '+L+' drops.':'None over '+L+' drops.'));
+  (r.trucks||[]).filter(function(t){return t.fix;}).forEach(function(t){var f=t.fix;
+    out.push('');out.push(t.load+': '+t.drops+' drops ('+t.over_drops+' over), '+t.carts+' carts');
+    if(f.hold.length)out.push('  Hold to next week: '+f.hold.map(function(x){return x.store_id+' '+(x.name||'')+' ('+(x.grade||'?')+', '+x.carts+' cart'+(x.carts===1?'':'s')+')';}).join('; '));
+    if(f.short_by>0)out.push('  Still '+f.short_by+' over after that: move stops to another truck');
+    if((f.trucks_with_room||[]).length)out.push('  Or move stops to: '+f.trucks_with_room.map(function(x){return x.load+' ('+x.spare_drops+' drops, '+x.spare_carts+' carts spare)';}).join('; '));});
+  if((r.not_routed||[]).length){out.push('');out.push('Not on any truck: '+r.not_routed.map(function(x){return x.store_id;}).join(', '));}
+  if((r.not_in_order||[]).length){out.push('');out.push('In the plan but not on the order: '+r.not_in_order.join(', '));}
+  var txt=out.join('\n');
+  (navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(txt):Promise.reject()).then(function(){toast('Summary copied','ok');},
+    function(){var ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');toast('Summary copied','ok');}catch(e){toast('Could not copy','warn');}ta.remove();});
+}
+/* fill the Routing row of every order after the list is drawn */
+var _xRenderLimbo7=xRenderLimbo;
+xRenderLimbo=function(){
+  _xRenderLimbo7();
+  (((X.lb.data||{}).orders)||[]).forEach(function(o){
+    xRcRow(o);
+    /* an order whose routing is imported and has no saved check: check the imported loads */
+    if(o.routed&&!o.routing_check&&X.rc.data[o.id]===undefined){X.rc.data[o.id]=null;xRcLoad(o.id);}
+  });
+};
 </script>
 
 </body>

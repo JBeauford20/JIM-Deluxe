@@ -15,17 +15,20 @@ Who can do what:
   approve / ask for changes, paste feedback reviewers, managers, admins
   close an open feedback item               order writers, managers, admins
   email lists, weekly write-up controls     managers, admins
+  paste or upload a preliminary load plan   the routing list, order writers, managers, admins
+  (routing check, Josh 2026-12-04)          (people on the routing list can also see the screen)
 """
 import io
+import json
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from db import get_db, cursor
 from routers.auth import get_current_user, require_role
 from routers.concurrency import log_change
-from services import emails, feedback_ai, notify, run_docs, weekly_digest
+from services import emails, feedback_ai, notify, routing_check, run_docs, weekly_digest
 
 router = APIRouter()
 
@@ -48,8 +51,12 @@ def _reviewers(cur) -> list:
 def _access(cur, user) -> dict:
     role, em = user.get("role"), _email(user)
     is_rev = em in [r["email"] for r in _reviewers(cur)]
-    return {"view": is_rev or role in STAFF, "sign": is_rev or role in ("manager", "admin"),
-            "resolve": role in STAFF, "admin": role in ("manager", "admin"), "is_reviewer": is_rev}
+    rt = notify.get_list(cur, "routing") or {}
+    is_route = bool(em) and em in [(x.get("email") or "").strip().lower()
+                                   for x in (rt.get("recipients") or []) if isinstance(x, dict)]
+    return {"view": is_rev or is_route or role in STAFF, "sign": is_rev or role in ("manager", "admin"),
+            "resolve": role in STAFF, "admin": role in ("manager", "admin"), "is_reviewer": is_rev,
+            "route": is_route or role in STAFF}
 
 
 def _need(cur, user, what: str) -> dict:
@@ -58,7 +65,8 @@ def _need(cur, user, what: str) -> dict:
         raise HTTPException(403, {"view": "This screen is for order reviewers and the order team.",
                                   "sign": "Only an order reviewer or a manager can do this.",
                                   "resolve": "Only the order team can close a feedback item.",
-                                  "admin": "Only a manager can change this."}[what])
+                                  "admin": "Only a manager can change this.",
+                                  "route": "Only the routing team or the order team can check a load plan."}[what])
     return a
 
 
@@ -97,6 +105,7 @@ def limbo(include_signed_off: bool = False, user=Depends(get_current_user)):
                                   COUNT(*) FILTER (WHERE status = 'answered') AS answered
                            FROM feedback_items WHERE run_id::text = ANY(%s) GROUP BY 1""", (ids,))
             items = {str(r["run_id"]): dict(r) for r in cur.fetchall()}
+        rchk = _routing_check_heads(cur, ids)
         out = []
         for r in runs:
             rid = str(r["id"])
@@ -126,6 +135,7 @@ def limbo(include_signed_off: bool = False, user=Depends(get_current_user)):
                              "reading": (fb.get(rid) or {}).get("reading", 0),
                              "open_items": (items.get(rid) or {}).get("open", 0),
                              "answered_items": (items.get(rid) or {}).get("answered", 0)},
+                "routing_check": rchk.get(rid),
                 "documents": [{"key": k, "label": run_docs.DOCS[k]["label"], "ext": run_docs.DOCS[k]["ext"],
                                "available": not (k == "floor_sheets" and not routed),
                                "why_not": "Routing has not been imported yet" if k == "floor_sheets" and not routed else None}
@@ -316,6 +326,156 @@ def resolve_item(item_id: str, body: Resolve, user=Depends(get_current_user)):
                    f"review item {body.status}: {r['summary'][:120]}" + (f" ({res[:160]})" if res else ""),
                    _email(user))
         return {"id": item_id, "status": body.status}
+
+
+# ── routing check (Josh 2026-12-04) ──────────────────────────────────────────
+# Routing pastes (or uploads) how they plan to load the trucks BEFORE the order is final. The
+# plan is tested against the order: drops per truck against the limit, carts per truck, stores
+# missing from either side. It is a check: the order's loads are not touched (the routing
+# Workbook import on Carts & Loads stays the only thing that replaces them).
+ROUTING_PASTE_MAX = 400_000
+ROUTING_WORKBOOK_MAX = 15 * 1024 * 1024
+
+
+def _opt(cur, sql, params=()):
+    """A read or write on routing_checks; None when the table is not there yet."""
+    cur.execute("SAVEPOINT rchk")
+    try:
+        cur.execute(sql, params)
+        rows = [dict(r) for r in cur.fetchall()] if cur.description else []
+        cur.execute("RELEASE SAVEPOINT rchk")
+        return rows
+    except Exception:
+        cur.execute("ROLLBACK TO SAVEPOINT rchk")
+        return None
+
+
+def _routing_check_heads(cur, run_ids: list) -> dict:
+    if not run_ids:
+        return {}
+    rows = _opt(cur, """SELECT DISTINCT ON (run_id) run_id, created_by, created_at, source, max_drops,
+                               result->'summary' AS summary
+                        FROM routing_checks WHERE run_id::text = ANY(%s)
+                        ORDER BY run_id, created_at DESC""", (run_ids,))
+    return {str(r["run_id"]): {"by": r["created_by"], "at": r["created_at"], "source": r["source"],
+                               "max_drops": r["max_drops"], "summary": r["summary"]} for r in rows or []}
+
+
+def _max_drops(cur) -> int:
+    cur.execute("SELECT value FROM ipr_settings WHERE key = 'routing_check_max_drops'")
+    row = cur.fetchone()
+    try:
+        v = int(float(row["value"])) if row and row["value"] is not None else routing_check.MAX_DROPS
+        return v if 1 <= v <= 60 else routing_check.MAX_DROPS
+    except (TypeError, ValueError):
+        return routing_check.MAX_DROPS
+
+
+def _order_stores(cur, run_id: str) -> dict:
+    cur.execute("SELECT status FROM recommendation_runs WHERE id = %s", (run_id,))
+    if not cur.fetchone():
+        raise HTTPException(404, "Order not found")
+    cur.execute("""
+        SELECT o.store_id, COALESCE(o.cart_count, 0) AS carts, s.store_name, s.city, s.state, s.volume_code,
+               (SELECT COALESCE(SUM(COALESCE(ol.approved_qty, ol.draft_qty, ol.recommended_qty, 0)
+                                    * COALESCE(k.wholesale_price_whl, 0)), 0)
+                FROM order_lines ol LEFT JOIN skus k ON k.sku_id = ol.sku_id WHERE ol.order_id = o.id) AS value
+        FROM orders o LEFT JOIN stores s ON s.store_id = o.store_id
+        WHERE o.run_id = %s AND COALESCE(o.cart_count, 0) > 0""", (run_id,))
+    return {int(x["store_id"]): {"carts": int(x["carts"]), "grade": x["volume_code"], "value": float(x["value"] or 0),
+                                 "name": x["store_name"], "city": x["city"], "state": x["state"]}
+            for x in cur.fetchall()}
+
+
+def _run_check(run_id: str, entries: list, source: str, filename, user, extra: dict) -> dict:
+    with get_db() as conn:
+        cur = cursor(conn)
+        _need(cur, user, "route")
+        stores = _order_stores(cur, run_id)
+        if not stores:
+            raise HTTPException(409, "This order has no stores with carts")
+        limit = _max_drops(cur)
+        result = routing_check.analyze(entries, stores, max_drops=limit)
+        if not result["trucks"]:
+            raise HTTPException(400, "None of the stores in this plan are on this order. "
+                                     "Check that it is the right ship week.")
+        saved = _opt(cur, """INSERT INTO routing_checks (run_id, created_by, source, filename, max_drops, entries, result)
+                             VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb) RETURNING id, created_at""",
+                     (run_id, _email(user), source, (filename or "")[:200] or None, limit,
+                      json.dumps(entries, default=str), json.dumps(result, default=str)))
+        s = result["summary"]
+        log_change(cur, run_id, "run", run_id,
+                   f"routing check ({source}): {s['trucks']} trucks, {s['over_drops']} over {limit} drops, "
+                   f"{len(result['not_routed'])} stores not routed", _email(user))
+        return {**result, **extra, "source": source, "by": _email(user), "saved": bool(saved),
+                "at": saved[0]["created_at"] if saved else None}
+
+
+class RoutingPaste(BaseModel):
+    text: str = Field(min_length=3, max_length=ROUTING_PASTE_MAX)
+
+
+@router.post("/runs/{run_id}/routing-check")
+def routing_check_paste(run_id: str, body: RoutingPaste, user=Depends(get_current_user)):
+    """Check rows pasted from routing's sheet (Store, Load, Drop; Carts and dates if present)."""
+    p = routing_check.parse_paste(body.text)
+    if not p["entries"]:
+        raise HTTPException(400, "No store rows found. Paste the rows with Store and Load columns "
+                                 "(Drop if you have it), including the header row.")
+    return _run_check(run_id, p["entries"], "paste", None, user,
+                      {"rows_read": p["rows_read"], "rows_skipped": p["rows_bad"],
+                       "skipped_examples": p["bad_examples"], "had_header": p["header"]})
+
+
+@router.post("/runs/{run_id}/routing-check/workbook")
+async def routing_check_workbook(run_id: str, file: UploadFile = File(...), user=Depends(get_current_user)):
+    """Check routing's Week NN-YYYY Workbook.xlsx without importing it."""
+    raw = await file.read(ROUTING_WORKBOOK_MAX + 1)
+    if len(raw) > ROUTING_WORKBOOK_MAX:
+        raise HTTPException(400, "File too large (15MB max)")
+    if not raw.startswith(b"PK"):
+        raise HTTPException(400, "Not an .xlsx workbook (save the routing Workbook as .xlsx)")
+    from services.v2_exports import parse_routing_workbook
+    try:
+        parsed = parse_routing_workbook(raw)
+    except Exception as ex:
+        raise HTTPException(400, f"Could not read workbook: {type(ex).__name__}")
+    entries = [{"store_id": e["store_id"], "route": e["route"], "drop": e.get("drop"), "carts": e.get("carts"),
+                "ship": str(e["ship"]) if e.get("ship") else None, "deliv": str(e["deliv"]) if e.get("deliv") else None}
+               for e in parsed["entries"]]
+    if not entries:
+        raise HTTPException(400, "No Store/Load rows found (expected a 'Compiled' sheet or per-load sheets)")
+    return _run_check(run_id, entries, "workbook", file.filename, user,
+                      {"rows_read": len(entries), "rows_skipped": parsed["rows_bad"], "skipped_examples": [],
+                       "warnings": parsed["warnings"][:20]})
+
+
+@router.get("/runs/{run_id}/routing-check")
+def routing_check_latest(run_id: str, user=Depends(get_current_user)):
+    """The newest check on this order. With none saved, an order whose routing is already
+    imported is checked from its imported loads."""
+    with get_db() as conn:
+        cur = cursor(conn)
+        _need(cur, user, "view")
+        rows = _opt(cur, """SELECT created_by, created_at, source, filename, result FROM routing_checks
+                            WHERE run_id = %s ORDER BY created_at DESC LIMIT 1""", (run_id,))
+        if rows:
+            r = rows[0]
+            return {**(r["result"] or {}), "source": r["source"], "by": r["created_by"], "at": r["created_at"],
+                    "filename": r["filename"], "saved": True}
+        stores = _order_stores(cur, run_id)
+        cur.execute("""SELECT la.store_id, l.load_name, la.stop_sequence, l.ship_date, l.delivery_date,
+                              COUNT(*) AS carts
+                       FROM loads l JOIN load_assignments la ON la.load_id = l.id
+                       WHERE l.run_id = %s AND l.source = 'external_routing'
+                       GROUP BY 1, 2, 3, 4, 5""", (run_id,))
+        entries = [{"store_id": int(x["store_id"]), "route": x["load_name"], "drop": x["stop_sequence"],
+                    "carts": int(x["carts"]), "ship": str(x["ship_date"]) if x["ship_date"] else None,
+                    "deliv": str(x["delivery_date"]) if x["delivery_date"] else None} for x in cur.fetchall()]
+        if not entries or not stores:
+            return {"none": True, "max_drops": _max_drops(cur)}
+        return {**routing_check.analyze(entries, stores, max_drops=_max_drops(cur)), "source": "imported",
+                "by": None, "at": None, "saved": False}
 
 
 # ── automatic emails: lists, previews, tests ─────────────────────────────────
