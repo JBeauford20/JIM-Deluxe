@@ -77,7 +77,11 @@ def discard_run(run_id: str, body: DiscardRequest,
                     "WHERE id = %s", (run_id,))
         log_change(cur, run_id, "run", run_id,
                    f"discarded (was {r['status']}): {body.reason.strip()}", user.get("email"))
-        return {"discarded": True, "previous_status": r["status"]}
+        # a discarded routed order must not leave its stores marked in transit
+        from routers.routing import clear_orphan_manifest
+        cur.execute("SELECT shipping_week FROM recommendation_runs WHERE id = %s", (run_id,))
+        cleared = clear_orphan_manifest(cur, (cur.fetchone() or {}).get("shipping_week"))
+        return {"discarded": True, "previous_status": r["status"], "manifest_rows_cleared": cleared}
 
 
 @router.get("/runs/{run_id}/summary")

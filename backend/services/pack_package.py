@@ -216,6 +216,7 @@ def _spread_varieties(m, ref, names0, route_of, sh_by_cart):
         per_cart = [Counter() for _ in carts]
         frag = defaultdict(list)
         for _p in range(T):
+            drawn = False          # True when this tray's whole-tray draws were already taken off rem
             sc = shelf_codes[(gk, pos)]
             whole = [i for i in pool if rem[i] >= K * upt]
             fresh = [i for i in whole if i not in sc]
@@ -226,11 +227,12 @@ def _spread_varieties(m, ref, names0, route_of, sh_by_cart):
                 pick = max(whole, key=lambda i: (kok[i], -sc[i], rem[i], i))
                 assign = [(pick, list(range(K)))]
             else:
-                assign, left = [], list(range(K))
+                assign, left, drawn = [], list(range(K)), True
                 for i in sorted([i for i in pool if rem[i] >= upt], key=lambda i: (i in sc, -rem[i], i)):
                     n = min(len(left), rem[i] // upt)
                     assign.append((i, left[:n]))
                     left = left[n:]
+                    rem[i] -= upt * n      # drawn now, so the part-tray fills below see what is really left
                     if not left:
                         break
                 for j in left:
@@ -251,7 +253,8 @@ def _spread_varieties(m, ref, names0, route_of, sh_by_cart):
                         rem[i] -= need
                         soft[i] += need
             for i, idxs in assign:
-                rem[i] -= upt * len(idxs)
+                if not drawn:
+                    rem[i] -= upt * len(idxs)
                 sc[i] += 1
                 group_codes[gk].add(i)
                 for j in idxs:

@@ -319,6 +319,28 @@ async def routing_response_import(run_id: str, file: UploadFile = File(...),
     return {**result, "rows_bad": bad, "bad_route_names": sorted(bad_routes)}
 
 
+CANCELLED_RUN_STATUSES = ("cancelled", "canceled", "failed", "rejected", "superseded", "deleted")
+
+
+def clear_orphan_manifest(cur, shipping_week) -> int:
+    """Remove routing-import manifest rows for stores that are on no live order of that ship week.
+
+    A routed draft that is then discarded (or replaced by a rerun that ships fewer stores) left
+    its stores marked in transit: Week 50 kept 215 such stores, which the next order would have
+    credited with a delivery that never ships. Rows from other sources are not touched."""
+    if not shipping_week:
+        return 0
+    cur.execute("""
+        DELETE FROM delivery_manifest m
+        WHERE m.week_number = %s AND m.source = 'routing_import'
+          AND NOT EXISTS (
+              SELECT 1 FROM orders o JOIN recommendation_runs r ON r.id = o.run_id
+              WHERE o.store_id = m.store_id AND r.shipping_week = %s
+                AND COALESCE(r.status, '') NOT IN %s AND COALESCE(o.cart_count, 0) > 0)""",
+                (shipping_week.isocalendar()[1], shipping_week, CANCELLED_RUN_STATUSES))
+    return cur.rowcount
+
+
 def _apply_route_plan(run_id: str, entries: list, filename: str | None, user,
                       allow_split: bool, action: str = "routing_response_import") -> dict:
     """Shared by the CSV response import and the routing Workbook import.
@@ -404,6 +426,7 @@ def _apply_route_plan(run_id: str, entries: list, filename: str | None, user,
             cur.execute("""DELETE FROM delivery_manifest
                            WHERE week_number = %s AND source = 'routing_import'
                              AND store_id = ANY(%s)""", (week_number, list(run_stores)))
+            clear_orphan_manifest(cur, shipping_week)
             cur.execute("""SELECT store_id, load_code, ship_date, delivery_date
                            FROM delivery_manifest WHERE week_number = %s""", (week_number,))
             existing = {(r["store_id"], r["load_code"]): (r["ship_date"], r["delivery_date"])
