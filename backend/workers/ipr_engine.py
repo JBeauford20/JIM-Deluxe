@@ -1198,24 +1198,62 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     it_lines, it_weeks = IN_TRANSIT_SOURCE(cur, anchor)   # (store, sku) -> (medium u, low u, methods)
     it_stores = {s for s, _ in it_lines}
     it_low = float(S.get("in_transit_low_factor", 0.5))      # LOW lines (pooled guesses) count at 50%
-    cur.execute("""
-        SELECT o.store_id, ol.sku_id, r.shipping_week,
-               SUM(COALESCE(ol.approved_qty, ol.draft_qty, ol.recommended_qty)) AS qty
-        FROM recommendation_runs r
-        JOIN orders o ON o.run_id = r.id
-        JOIN order_lines ol ON ol.order_id = o.id
-        WHERE r.status IN ('exported','finalized','approved')
-          AND r.shipping_week > %s AND r.shipping_week < %s
-          AND NOT (r.shipping_week = ANY(%s::date[]))
-        GROUP BY o.store_id, ol.sku_id, r.shipping_week
-    """, (anchor - timedelta(days=ARRIVAL_OFFSET_DAYS), shipping_week, sorted(it_weeks)))
-    # ^ a run counts as inbound only while its arrival (ship week + 2 days) is after the
+    # EARLIER ORDERS COUNT AS SHIPPED UNTIL THE FEED SHOWS THE DELIVERY (Josh 2026-12-07: "count all
+    # previous loads as released even if Mike hasn't gone in and approved them, count them all as
+    # shipped ... until we get concrete scan data"). Week 51 was first written with Week 50 routed
+    # but still a draft (read only through the manifest: 23% of its real units) and Week 49 past
+    # the old two-day window with no delivery row yet at 133 of its 207 stores (read as nothing):
+    # store 627 was sized 12 carts on top of 11 already sent. Now a live order of an earlier ship
+    # week (released, approved, or routed and not discarded) is credited by store and exact SKU
+    # for `prior_order_credit_weeks` ship weeks, and stops counting for a store only when that
+    # store has a delivery row on or after the truck's ship date (the product is then in the
+    # delivery and on-hand data). 0 = the old rule: released orders only, for two days.
+    credit_wk = int(float(S.get("prior_order_credit_weeks", 2) or 0))
+    if credit_wk > 0:
+        cur.execute("""
+            SELECT o.store_id, ol.sku_id, r.shipping_week, MIN(m.delivery_date) AS deliv,
+                   SUM(COALESCE(ol.approved_qty, ol.draft_qty, ol.recommended_qty)) AS qty
+            FROM recommendation_runs r
+            JOIN orders o ON o.run_id = r.id
+            JOIN order_lines ol ON ol.order_id = o.id
+            LEFT JOIN LATERAL (
+                SELECT MIN(dm.ship_date) AS ship_date, MIN(dm.delivery_date) AS delivery_date
+                FROM delivery_manifest dm
+                WHERE dm.store_id = o.store_id AND dm.ship_date >= r.shipping_week
+                  AND dm.ship_date < r.shipping_week + 7) m ON true
+            WHERE (r.status IN ('exported','finalized','approved')
+                   OR (COALESCE(r.status, '') NOT IN %s AND r.routing_status = 'routed'))
+              AND r.shipping_week >= %s AND r.shipping_week < %s
+              AND NOT (r.shipping_week = ANY(%s::date[]))
+              AND NOT EXISTS (
+                  SELECT 1 FROM deliveries d
+                  WHERE d.store_id = o.store_id AND d.units_delivered > 0
+                    AND d.delivery_date >= COALESCE(m.ship_date, r.shipping_week + 1))
+            GROUP BY o.store_id, ol.sku_id, r.shipping_week
+        """, (CANCELLED_RUN_STATUSES, shipping_week - timedelta(days=7 * credit_wk), shipping_week,
+              sorted(it_weeks)))
+    else:
+        cur.execute("""
+            SELECT o.store_id, ol.sku_id, r.shipping_week, NULL::date AS deliv,
+                   SUM(COALESCE(ol.approved_qty, ol.draft_qty, ol.recommended_qty)) AS qty
+            FROM recommendation_runs r
+            JOIN orders o ON o.run_id = r.id
+            JOIN order_lines ol ON ol.order_id = o.id
+            WHERE r.status IN ('exported','finalized','approved')
+              AND r.shipping_week > %s AND r.shipping_week < %s
+              AND NOT (r.shipping_week = ANY(%s::date[]))
+            GROUP BY o.store_id, ol.sku_id, r.shipping_week
+        """, (anchor - timedelta(days=ARRIVAL_OFFSET_DAYS), shipping_week, sorted(it_weeks)))
+    # ^ old rule: a run counts as inbound only while its arrival (ship week + 2 days) is after the
     #   sales anchor. The old 7-day window double-counted a run that had already arrived
-    #   and entered the delivery/on-hand data (audit 2 N2 — understated need).
-    _prior_rows = cur.fetchall()
+    #   and entered the delivery/on-hand data (audit 2 N2 - understated need).
+    _prior_rows = [r for r in cur.fetchall() if int(r["qty"] or 0) > 0]
     inbound_known = defaultdict(int)
+    inbound_known_ev = defaultdict(list)      # (store, sku) -> [(arrival date, units)] by ship week
     for r in _prior_rows:
         inbound_known[(r["store_id"], r["sku_id"])] += int(r["qty"] or 0)
+        inbound_known_ev[(r["store_id"], r["sku_id"])].append(
+            (r["deliv"] or (r["shipping_week"] + timedelta(days=ARRIVAL_OFFSET_DAYS)), int(r["qty"] or 0)))
     inbound_known = dict(inbound_known)
     # SHIPMENTS ON THE ROAD THAT THE DELIVERY LEDGER DOES NOT HOLD YET (Jason's Week 50 handoff:
     # "reconcile the Week 49 dispatch by store and exact SKU before counting it as inbound").
@@ -1229,9 +1267,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     road = {"deliveries_through": str(_dl_max) if _dl_max else None, "store_skus": 0, "units": 0.0, "stores": 0}
     _road_st = set()
 
-    def _on_road(st_, sk_, day_, u_):
-        """One shipment the delivery ledger does not hold yet: dispatch date and units."""
-        if u_ <= 0 or day_ is None or (_dl_max and day_ <= _dl_max):
+    def _on_road(st_, sk_, day_, u_, unrecorded=False):
+        """One shipment the delivery ledger does not hold yet: dispatch date and units.
+        unrecorded = already checked store by store that no delivery row holds it."""
+        if u_ <= 0 or day_ is None or (not unrecorded and _dl_max and day_ <= _dl_max):
             return
         if store_last_del.get(st_) is None or day_ > store_last_del[st_]:
             store_last_del[st_] = day_
@@ -1244,11 +1283,16 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
 
     for r in _prior_rows:
         _on_road(r["store_id"], r["sku_id"], r["shipping_week"] + timedelta(days=ARRIVAL_OFFSET_DAYS),
-                 int(r["qty"] or 0))
+                 int(r["qty"] or 0), unrecorded=credit_wk > 0)
     for (_st, _sk), _v in it_lines.items():
         for (_d, _m, _l) in (_v[3] if len(_v) > 3 else []):
             _on_road(_st, _sk, _d, _m + _l * it_low)
-    road.update(stores=len(_road_st), units=round(road["units"]))
+    _by_wk = defaultdict(lambda: [set(), 0])
+    for r in _prior_rows:
+        _by_wk[str(r["shipping_week"])][0].add(r["store_id"])
+        _by_wk[str(r["shipping_week"])][1] += int(r["qty"] or 0)
+    road.update(stores=len(_road_st), units=round(road["units"]), credit_weeks=credit_wk,
+                earlier_orders={w: {"stores": len(v[0]), "units": v[1]} for w, v in sorted(_by_wk.items())})
     log(f"On the road, not yet in the delivery ledger (through {_dl_max}): {road['units']:,}u at "
         f"{road['stores']:,} stores counted as last delivery and as stock at arrival")
     manifest_est_stores = set()
@@ -1628,7 +1672,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             # delivery date when known, else with our own truck (the old assumption)
             _md = manifest_date.get(store_id)
             _day = min(_D, (_md - anchor).days) if _md else _D
-            inbound_events = [(_day, inbound)] if inbound else []
+            _kev = inbound_known_ev.get((store_id, sku_id)) if inbound_src == "prior exported run" else None
+            if _kev and credit_wk > 0:
+                # each earlier order on its own date; one already past the anchor is stock on day 0
+                inbound_events = [(max(0, min(_D, (d_ - anchor).days)), float(u_)) for d_, u_ in _kev]
+            else:
+                inbound_events = [(_day, inbound)] if inbound else []
         dup = same_week_prior.get((store_id, sku_id), 0)        # duplicate-run control (§24)
         if dup:
             inbound_src = (f"{inbound_src} + {dup}u earlier run, same ship week" if inbound

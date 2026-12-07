@@ -536,6 +536,12 @@ CATALOG = [
          help="Plants of this grade are picked before any other grade of the same product. Grade 3 = "
               "more mature plants and contract-grower stock. It changes which plants are picked, "
               "never how much a store is sent. 0 = no preference."),
+    dict(key="prior_order_credit_weeks", group="Inventory in stores",
+         label="Earlier orders count as shipped: how many ship weeks back", kind="number", default=2, min=0, max=12,
+         help="Josh 12/07: every earlier order that is released, approved, or routed and not discarded counts "
+              "as shipped, by store and exact product, until that store shows a delivery in the sales feed on "
+              "or after the truck's ship date. A routed order still waiting for approval counts too. "
+              "0 = the old rule: released orders only, for two days after the ship-week Monday."),
     dict(key="in_transit_low_factor", group="Inventory in stores", label="How much to trust estimated in-transit units",
          kind="pct", default=0.5, min=0, max=1,
          help="In-transit units whose store was estimated (not confirmed) count at this share."),
