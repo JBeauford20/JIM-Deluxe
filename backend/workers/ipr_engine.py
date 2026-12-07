@@ -52,6 +52,20 @@ from recommendation_engine import (CART_SHELVES, CART_CEILING_IN, MIN_SHELF_CLEA
 
 ENGINE_VERSION = "v2"
 ARRIVAL_OFFSET_DAYS = 2          # shipping week Monday -> typical in-store arrival
+# HARD GOODS DO NOT EXPIRE (Josh 2026-12-07: "codify that hard goods do NOT EXPIRE ... lock in that
+# they have infinite shelf life"). Climb-itt wire, clips, stakes, poles and planks never take a
+# freshness window from the settings: a box that has not sold is still on the shelf, and a box may
+# be sized over a longer selling window than a plant. Not a setting on purpose.
+HARD_GOODS_SHELF_LIFE_DAYS = 36500   # 100 years = never
+HARD_GOODS_HISTORY_DAYS = 730        # how far back sales / deliveries are read for them
+
+
+def is_hard_good(info) -> bool:
+    """Climb-itt hard goods: the Climb-ITT family without a pot size in the description
+    (the 12cm / 17cm Climb-itt SKUs are plants)."""
+    i = info or {}
+    return (i.get("ipr_family") == "Climb-ITT"
+            and not re.search(r"\d+\s*cm", str(i.get("description") or "").lower()))
 STALE_SALES_BLOCK_DAYS = 21      # sales older than this = Incomplete Data (§5)
 STALE_SALES_WARN_DAYS = 9
 H2O_TERR_FAMILIES = {"H2O", "Terrarium"}
@@ -806,9 +820,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     fsku = {int(k): int(v) for k, v in (S.get("freshness_days_by_sku") or {}).items()}
     fdefault = int(fmap.get("_default", 90)) if fmap else fresh_days
     fresh_of, fresh_unmapped = {}, defaultdict(int)
+    hard_goods = {k for k, v in sku_info.items() if is_hard_good(v)}
     for sku_id, info in sku_info.items():
         fam = info["ipr_family"] or "Unmapped"
-        if sku_id in fsku:
+        if sku_id in hard_goods:
+            fresh_of[sku_id] = HARD_GOODS_SHELF_LIFE_DAYS      # never expires; settings cannot shorten it
+        elif sku_id in fsku:
             fresh_of[sku_id] = fsku[sku_id]
         elif fam in fmap:
             fresh_of[sku_id] = int(fmap[fam])
@@ -819,7 +836,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     for fam, n in sorted(fresh_unmapped.items()):
         decide("validation", f"No freshness window for family '{fam}' — using {fdefault} days",
                severity="warning", family=fam, skus=n)
-    fresh_max = max([fresh_days, *fresh_of.values()])
+    fresh_max = max([fresh_days, *(v for k, v in fresh_of.items() if k not in hard_goods),
+                     *([HARD_GOODS_HISTORY_DAYS] if hard_goods else [])])
     fresh_arr = (list(fresh_of), [fresh_of[k] for k in fresh_of])
 
     # ══ 2. WHAT CAN THE STORE SELL? (§7) ═════════════════════════════════
@@ -945,10 +963,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     def line_f(l):
         return DF.BASE["f_hard"] if l.get("accessory") else mg_f
 
+    def acc_horizon(l):
+        """Selling window for a hard-goods box: it never expires, so a longer window than a plant's."""
+        return max(line_horizon(l), acc_h_wk)
+
     def pack_cap(l):
         """Most trays/boxes worth sending to this line (None when marginal allocation is off)."""
         if not mg_on or l.get("directed_trays"):
             return None
+        if l.get("accessory") and acc_round_up and l.get("acc_hist"):
+            return DF.ceiling_packs(l["fc"], max(0.0, l.get("projected", 0.0)), acc_horizon(l),
+                                    max(1, l["upt"]), mg_a, line_f(l), acc_min_share)
         return DF.ceiling_packs(l["fc"], max(0.0, l.get("projected", 0.0)), line_horizon(l),
                                 max(1, l["upt"]), mg_a, line_f(l), mg_share)
 
@@ -958,6 +983,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # sold the accessory gets its need rounded UP to a whole box (still at most acc_max boxes).
     acc_round_up = str(S.get("accessory_round_up", True)).lower() not in ("false", "0", "no")
     acc_min_share = float(S.get("accessory_round_up_min_share", 0.5) or 0)   # share of a box the need must reach
+    acc_h_wk = float(S.get("accessory_horizon_weeks", 13) or 0)             # hard goods never expire
     def lot_trays(l):
         """Trays a line may reach in the re-offer / target top-up: its own need, or up to the
         largest earlier restock the store sold through (historical_lot_fill), never past the
@@ -978,9 +1004,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     def is_accessory(sku_id):
         """Climb-itt hard goods (wire, clips, stakes, poles, planks): the Climb-ITT family
         without a pot size in the description (the 12cm / 17cm Climb-itt SKUs are plants)."""
-        i = sku_info.get(sku_id) or {}
-        return (i.get("ipr_family") == "Climb-ITT"
-                and not re.search(r"\d+\s*cm", str(i.get("description") or "").lower()))
+        return is_hard_good(sku_info.get(sku_id))
 
     def sold_out(k):
         """(last restock, benchmark) when the line sold >= so_min_st of its last restock, that
@@ -1401,10 +1425,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     f"H2O/Terrarium limit {ht_max} trays — full-price sales {_fp:.1f}u/wk do not support more")
         elif l.get("accessory") and acc_max > 0:
             if acc_round_up and l.get("acc_hist") and l["plannable"]:
-                # never expire: size over the selling window (35 days, D 70), whole boxes while a box
-                # sells at least accessory_round_up_min_share of itself (Jason: 504 one box, 509 two)
+                # never expire: size over the hard-goods window (accessory_horizon_weeks), whole boxes
+                # while a box sells at least accessory_round_up_min_share of itself in that window
                 trays = max(trays, DF.ceiling_packs(l["fc"], max(0.0, l.get("projected", 0.0)),
-                                                    line_horizon(l), max(1, l["upt"]), mg_a, 1.0,
+                                                    acc_horizon(l), max(1, l["upt"]), mg_a, 1.0,
                                                     min_share=acc_min_share))
             l["tray_cap"] = acc_max
             _why = f"Climb-itt accessory limit {acc_max} boxes per store"

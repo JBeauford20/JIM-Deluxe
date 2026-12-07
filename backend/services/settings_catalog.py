@@ -288,6 +288,11 @@ CATALOG = [
          label="Two different products may share one shelf", kind="bool", default=True,
          help="Josh 11/25. Two part-filled shelves of different products are combined onto one shelf when "
               "they fit together (shelf height = the taller product). Never more than two products per shelf."),
+    dict(key="accessory_horizon_weeks", group="Sell-through gates",
+         label="Climb-itt accessories: weeks a box is given to sell", kind="number", default=13, min=5, max=52,
+         help="Josh 12/07: hard goods do not expire (their shelf life is fixed in the engine and is not a "
+              "setting). A store that has sold the accessory earns a box when it would sell the share below "
+              "of that box within this many weeks. Plants use 5 weeks; 5 here gives the old result."),
     dict(key="accessory_round_up", group="Sell-through gates",
          label="Climb-itt accessories: round need up to a whole box", kind="bool", default=True,
          help="Josh 11/25, agreeing with Jason: hard goods never expire, so a store that has sold the "
