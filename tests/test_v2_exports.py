@@ -260,3 +260,27 @@ def test_runs_without_master_code_export_as_before():
     assert [c.value for c in wb["Cart Layouts"][1]] == X.LAYOUT_HEADERS
     assert not any(r[2] == "Base cart configs <= 50" for r in
                    [[c.value for c in r] for r in wb["Checks"].iter_rows(min_row=2)])
+
+
+def test_print_setup_landscape_one_page():
+    """Every exported tab prints landscape and one page wide; a short tab (a cart) is one page
+    tall, a long list runs on and repeats its header."""
+    import io
+    import openpyxl
+    from services import v2_exports as X
+    wb = openpyxl.Workbook()
+    short = wb.active
+    for i in range(40):
+        short.append([i, "x"])
+    long = wb.create_sheet("long")
+    for i in range(500):
+        long.append([i, "x"])
+    long.freeze_panes = "A2"
+    wb2 = openpyxl.load_workbook(io.BytesIO(X.workbook_bytes(wb)))
+    for ws in wb2.worksheets:
+        assert ws.page_setup.orientation == "landscape"
+        assert ws.sheet_properties.pageSetUpPr.fitToPage
+        assert ws.page_setup.fitToWidth == 1
+    assert wb2.worksheets[0].page_setup.fitToHeight == 1
+    assert wb2["long"].page_setup.fitToHeight == 0
+    assert wb2["long"].print_title_rows in ("1:1", "$1:$1")

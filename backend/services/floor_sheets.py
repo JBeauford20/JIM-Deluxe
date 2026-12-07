@@ -239,6 +239,8 @@ def build_floor_sheets(rows, ref, week, decorate=None):
             wb = build_route_workbook(route, rs, ref, week, ship, flagged)
             if decorate:
                 decorate(route, wb)
+            from services.v2_exports import print_setup
+            print_setup(wb)
             b = io.BytesIO()
             wb.save(b)
             name = f"Week {week} Floor Sheets {route}.xlsx"

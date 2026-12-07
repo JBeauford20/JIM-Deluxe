@@ -1050,7 +1050,31 @@ def build_aster_csv(model: dict, ref: dict, include_draft: bool = False):
     return buf.getvalue(), report
 
 
+PRINT_ONE_PAGE_MAX_ROWS = 75
+
+
+def print_setup(wb):
+    """Every tab prints landscape, scaled to one page wide (Tyler, 12/07: printed sheets ran
+    off the page). A tab of up to PRINT_ONE_PAGE_MAX_ROWS rows is also held to one page tall;
+    a longer list keeps a readable size, runs down further pages and repeats its frozen
+    header rows on each."""
+    for ws in wb.worksheets:
+        ws.page_setup.orientation = "landscape"
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1 if ws.max_row <= PRINT_ONE_PAGE_MAX_ROWS else 0
+        ws.page_margins.left = ws.page_margins.right = 0.25
+        ws.page_margins.top = ws.page_margins.bottom = 0.4
+        ws.print_options.horizontalCentered = True
+        if ws.max_row > PRINT_ONE_PAGE_MAX_ROWS and not ws.print_title_rows:
+            m = re.match(r"[A-Z]*(\d+)$", str(ws.freeze_panes or ""))
+            if m and int(m.group(1)) > 1:
+                ws.print_title_rows = f"1:{int(m.group(1)) - 1}"
+    return wb
+
+
 def workbook_bytes(wb) -> bytes:
+    print_setup(wb)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
