@@ -66,7 +66,9 @@ def test_floor_sheets_one_file_per_route_tabs_ordered_and_no_assorted_names():
            "aster_parsed": {"1000043": ("Calathea", "Insignis"), "1000038": ("Fittonia", "Lovers"),
                             "1000647": ("Peperomia", "Hope"), "1009999": ("Assorted", "Calathea Assorted")}}
     data, rep = FS.build_floor_sheets(_rows(), ref, 49)
-    assert rep["files"] == ["Week 49 Floor Sheets 49-N1.xlsx"]
+    # one folder per ship day (pack team 2026-12-09)
+    assert [f.split("/")[-1] for f in rep["files"]] == ["Week 49 Floor Sheets 49-N1.xlsx"]
+    assert rep["files"][0].count("/") == 1 and rep["ship_days"] == 1
     assert rep["assorted_codes_for_catalog"] == ["1009999"]
     z = zipfile.ZipFile(io.BytesIO(data))
     wb = openpyxl.load_workbook(io.BytesIO(z.read(rep["files"][0])))

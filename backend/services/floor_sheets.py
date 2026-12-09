@@ -222,30 +222,64 @@ def build_route_workbook(route, rows, ref, week, ship_date, flagged):
     return wb
 
 
+def day_folder(ship) -> str:
+    """Folder for one ship day inside the floor sheet zip, e.g. '12-10 Thursday'."""
+    try:
+        return f"{ship:%m-%d %A}"
+    except (TypeError, ValueError):
+        return "No ship date"
+
+
+def label_prefix(week, routes) -> str:
+    """'WK50_W2_W3_W5' for routes 50-W2, 50-W3, 50-W5 (the name the pack team uses)."""
+    return "_".join([f"WK{week}"] + [str(r).split("-", 1)[-1] for r in routes])
+
+
 def build_floor_sheets(rows, ref, week, decorate=None):
-    """(zip bytes, report): one 'Week NN Floor Sheets <route>.xlsx' per routed route.
+    """(zip bytes, report): one folder per SHIP DAY (pack team 2026-12-09). Each holds
+    'Week NN Floor Sheets <route>.xlsx' for the routes shipping that day and, per region, the cart
+    label files made by Tyler's script (services/floor_sheet_labels.py) from those workbooks.
     decorate(route, workbook) may add sheets before the file is saved."""
+    from services.v2_exports import print_setup
     by_route = defaultdict(list)
     for r in rows:
         by_route[r["Route"]].append(r)
-    flagged, files = set(), []
+    flagged, files, labels, days = set(), [], [], defaultdict(list)
+    for route in sorted(by_route, key=str):
+        if route in (None, "UNROUTED"):
+            continue
+        rs = by_route[route]
+        ship = next((r["ShipDate"] for r in rs if r.get("ShipDate")), None)
+        wb = build_route_workbook(route, rs, ref, week, ship, flagged)
+        if decorate:
+            decorate(route, wb)
+        print_setup(wb)
+        b = io.BytesIO()
+        wb.save(b)
+        days[ship].append((route, f"Week {week} Floor Sheets {route}.xlsx", b.getvalue()))
+    try:
+        from services.label_outputs import label_files
+    except ImportError:
+        label_files = None
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for route in sorted(by_route, key=str):
-            if route in (None, "UNROUTED"):
-                continue
-            rs = by_route[route]
-            ship = next((r["ShipDate"] for r in rs if r.get("ShipDate")), None)
-            wb = build_route_workbook(route, rs, ref, week, ship, flagged)
-            if decorate:
-                decorate(route, wb)
-            from services.v2_exports import print_setup
-            print_setup(wb)
-            b = io.BytesIO()
-            wb.save(b)
-            name = f"Week {week} Floor Sheets {route}.xlsx"
-            z.writestr(name, b.getvalue())
-            files.append(name)
-    return buf.getvalue(), {"files": files, "routes": len(files),
+        for ship in sorted(days, key=lambda d: (d is None, str(d))):
+            folder = day_folder(ship)
+            regions = defaultdict(list)
+            for route, name, data in days[ship]:
+                z.writestr(f"{folder}/{name}", data)
+                files.append(f"{folder}/{name}")
+                m = re.search(r"[A-Za-z]+", str(route).split("-", 1)[-1])
+                regions[m.group(0) if m else ""].append((route, name, data))
+            for reg in sorted(regions):
+                if not label_files:
+                    break
+                made = label_files([(n, d) for _r, n, d in regions[reg]],
+                                   label_prefix(week, [r for r, _n, _d in regions[reg]]))
+                for fn, data in made.items():
+                    z.writestr(f"{folder}/Labels/{fn}", data)
+                    labels.append(f"{folder}/Labels/{fn}")
+    return buf.getvalue(), {"files": files, "routes": len(files), "label_files": labels,
+                            "ship_days": len(days),
                             "unrouted_rows": sum(1 for r in rows if r["Route"] in (None, "UNROUTED")),
                             "assorted_codes_for_catalog": sorted(flagged)}

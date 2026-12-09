@@ -529,7 +529,8 @@ def prepare(model: dict, ref: dict) -> dict:
         st = ref["stores"].get(c["store_id"]) or {}
         idx_rows[route(c["id"])].append((stop_of.get(c["id"]), int(c["store_id"]), st.get("city") or "",
                                          st.get("state") or "", names[c["id"]], names0[c["id"]]))
-    idx_key = lambda r: (r[0] if r[0] is not None else 999, r[1], X._config_sort_key(r[5]))
+    # cart type ascending, then drop, then store (pack team 2026-12-09: the label script prints in this order)
+    idx_key = lambda r: (X._config_sort_key(r[5]), r[0] if r[0] is not None else 999, r[1], r[4])
     vname = lambda cd: " ".join(FS.product_items(cd, ref, set())).strip()
 
     def std_rows(rt=None):
@@ -569,6 +570,51 @@ def _titled(ws, title, head, rows, widths, size=13):
         ws.append(list(r))
     for i, w in enumerate(widths):
         ws.column_dimensions[chr(65 + i)].width = w
+
+
+def _cart_summary(ws, week, route, idx):
+    """Floor-readable 'which carts go to which stores' from the Store Index rows (pack team
+    2026-12-09): one line per cart tab in cart order, then one line per store in drop order."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    thin = Side(style="thin", color="666666")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    big, head = Font(size=14), Font(size=14, bold=True, color="FFFFFF")
+    fill, band = PatternFill("solid", fgColor="1F4E78"), PatternFill("solid", fgColor="EEF3F8")
+
+    def table(r0, title, heads, rows, group_col):
+        ws.cell(r0, 1, title).font = Font(size=16, bold=True)
+        for j, h in enumerate(heads, 1):
+            c = ws.cell(r0 + 1, j, h)
+            c.font, c.fill, c.border = head, fill, box
+            c.alignment = Alignment(horizontal="center", vertical="center")
+        prev, shade = object(), False
+        for i, row in enumerate(rows, r0 + 2):
+            if row[group_col] != prev:
+                prev, shade = row[group_col], not shade
+            for j, v in enumerate(row, 1):
+                c = ws.cell(i, j, X.xl(v))
+                c.font, c.border = big, box
+                c.alignment = Alignment(horizontal="left" if j in (2, 5) else "center", vertical="center")
+                if shade:
+                    c.fill = band
+            ws.row_dimensions[i].height = 22
+        return r0 + 2 + len(rows)
+
+    per_store = Counter(r[1] for r in idx)
+    ws.cell(1, 1, f"Week {week} - {route} - {len(idx)} carts to {len(per_store)} stores").font = Font(size=18, bold=True)
+    by_cart = sorted(idx, key=lambda r: (X._config_sort_key(r[5]), r[4], r[1]))
+    nxt = table(3, "BY CART - where each cart goes", ["Cart", "Cart tab", "Store", "Drop", "City", "State"],
+                [[r[5], r[4], r[1], r[0], r[2], r[3]] for r in by_cart], 0)
+    by_store = sorted(idx, key=lambda r: (r[0] if r[0] is not None else 999, r[1], X._config_sort_key(r[5])))
+    seen = Counter()
+    rows = []
+    for r in by_store:
+        seen[r[1]] += 1
+        rows.append([r[0], f"{seen[r[1]]} of {per_store[r[1]]}", r[1], r[5], r[2], r[3]])
+    table(nxt + 2, "BY STORE - what each store gets, in drop order",
+          ["Drop", "Cart count", "Store", "Cart", "City", "State"], rows, 2)
+    for col, w in zip("ABCDEF", (12, 34, 12, 10, 28, 9)):
+        ws.column_dimensions[col].width = w
 
 
 def build_pack_plan(model: dict, ref: dict, pkg: dict | None = None):
@@ -642,6 +688,7 @@ def build_floor_sheets(model: dict, ref: dict, week, pkg: dict | None = None):
         _titled(wb.create_sheet("Base Shelf Standards", 0),
                 f"Week {week} - {route} - standard base shelves by cart type", STD_HEAD,
                 pkg["std_rows"](route), STD_WIDTHS)
+        _cart_summary(wb.create_sheet("Cart Summary", 0), week, route, pkg["idx_rows"].get(route, []))
         ix = wb.create_sheet("Store Index", 0)
         _titled(ix, f"Week {week} - {route} - which cart goes to which store",
                 ["Drop", "Store", "City", "State", "Cart (tab name)", "Routing workbook column"],

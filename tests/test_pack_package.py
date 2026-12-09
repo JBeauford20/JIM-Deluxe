@@ -68,10 +68,22 @@ def test_pack_plan_tabs_and_floor_sheets():
     assert rep["total_used"] == sum(s["unit_count"] for s in m["shelves"])
     data, frep, layout = PP.ops_floor_sheets(m, ref, 49)
     z = zipfile.ZipFile(io.BytesIO(data))
-    assert z.namelist() == ["Week 49 Floor Sheets 49-N1.xlsx"]
-    wbf = openpyxl.load_workbook(io.BytesIO(z.read(z.namelist()[0])))
-    assert wbf.sheetnames[:2] == ["Store Index", "Base Shelf Standards"]
-    assert set(wbf.sheetnames[2:]) == {"CC 1 (Store 903)", "CC 1 (Stores 111, 903)"}
+    # one folder per ship day, with the cart label files beside the floor sheets (pack team 2026-12-09)
+    assert frep["files"] == [n for n in z.namelist() if "Floor Sheets" in n] and len(frep["files"]) == 1
+    day = frep["files"][0].split("/")[0]
+    assert frep["files"][0] == f"{day}/Week 49 Floor Sheets 49-N1.xlsx"
+    assert sorted(frep["label_files"]) == [f"{day}/Labels/WK49_N1_Store_Cart_Labels.csv",
+                                           f"{day}/Labels/WK49_N1_Store_Cart_Labels.xlsx",
+                                           f"{day}/Labels/WK49_N1_Store_Cart_Labels_Check.xlsx"]
+    lab = z.read(f"{day}/Labels/WK49_N1_Store_Cart_Labels.csv").decode().splitlines()
+    assert lab[0] == "Load Number,Shipment Date,Store #,Drop,Cart Variant,Cart Count,Quantity to Print"
+    assert len(lab) == 4 and all(r.startswith("49-N1,") for r in lab[1:])
+    wbf = openpyxl.load_workbook(io.BytesIO(z.read(frep["files"][0])))
+    assert wbf.sheetnames[:3] == ["Store Index", "Cart Summary", "Base Shelf Standards"]
+    assert set(wbf.sheetnames[3:]) == {"CC 1 (Store 903)", "CC 1 (Stores 111, 903)"}
+    sm = [[c.value for c in r] for r in wbf["Cart Summary"].iter_rows()]
+    assert sm[0][0] == "Week 49 - 49-N1 - 3 carts to 2 stores"
+    assert [r[2] for r in sm if r[0] == "CC 1"] and sorted(r[1] for r in sm if r[2] == 903 and r[3] == "CC 1") == ["1 of 2", "2 of 2"]
     assert 2 in [c.value for c in wbf["CC 1 (Stores 111, 903)"]["B"]]      # "# OF CARTS" = 2
     assert not any("FLEX VARIANT" in str(c.value) for ws in wbf for row in ws.iter_rows() for c in row)
 
