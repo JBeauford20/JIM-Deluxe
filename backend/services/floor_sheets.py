@@ -223,10 +223,11 @@ def build_route_workbook(route, rows, ref, week, ship_date, flagged):
 
 
 def day_folder(ship) -> str:
-    """Folder for one ship day inside the floor sheet zip, e.g. '12-10 Thursday'."""
+    """Folder for one ship day inside the floor sheet zip, named as in the Home Depot shipments
+    folder: '12-8 Tuesday'."""
     try:
-        return f"{ship:%m-%d %A}"
-    except (TypeError, ValueError):
+        return f"{ship.month}-{ship.day} {ship:%A}"
+    except (AttributeError, TypeError, ValueError):
         return "No ship date"
 
 
@@ -237,7 +238,7 @@ def label_prefix(week, routes) -> str:
 
 def build_floor_sheets(rows, ref, week, decorate=None):
     """(zip bytes, report): one folder per SHIP DAY (pack team 2026-12-09). Each holds
-    'Week NN Floor Sheets <route>.xlsx' for the routes shipping that day and, per region, the cart
+    'Week NN Floor Sheets <route>.xlsx' for the routes shipping that day and one set of cart
     label files made by Tyler's script (services/floor_sheet_labels.py) from those workbooks.
     decorate(route, workbook) may add sheets before the file is saved."""
     from services.v2_exports import print_setup
@@ -265,17 +266,12 @@ def build_floor_sheets(rows, ref, week, decorate=None):
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for ship in sorted(days, key=lambda d: (d is None, str(d))):
             folder = day_folder(ship)
-            regions = defaultdict(list)
             for route, name, data in days[ship]:
                 z.writestr(f"{folder}/{name}", data)
                 files.append(f"{folder}/{name}")
-                m = re.search(r"[A-Za-z]+", str(route).split("-", 1)[-1])
-                regions[m.group(0) if m else ""].append((route, name, data))
-            for reg in sorted(regions):
-                if not label_files:
-                    break
-                made = label_files([(n, d) for _r, n, d in regions[reg]],
-                                   label_prefix(week, [r for r, _n, _d in regions[reg]]))
+            if label_files:                # one label set per ship day, every load on it (Josh 2026-12-09)
+                made = label_files([(n, d) for _r, n, d in days[ship]],
+                                   label_prefix(week, [r for r, _n, _d in days[ship]]))
                 for fn, data in made.items():
                     z.writestr(f"{folder}/Labels/{fn}", data)
                     labels.append(f"{folder}/Labels/{fn}")
