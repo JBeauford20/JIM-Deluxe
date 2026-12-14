@@ -116,6 +116,13 @@ CATALOG = [
          help="Jason's 2027 memo / Josh 12/14: keep one-cart stops under this share. Single-cart stores are "
               "offered a second full cart first, best stores first; only if still over, the lowest-ranked "
               "are held. 0 = off."),
+    dict(key="second_cart_min_fill_pct", group="Minimum order and carts",
+         label="How full a second cart must be (one-cart share pass)", kind="pct", default=0.0, min=0.0, max=1.0,
+         help="Josh 12/14 (rule 2): a single-cart store's second cart may be this light; its fullest cart "
+              "still meets the normal minimum. 0 = same as the normal minimum."),
+    dict(key="store_allowlist", group="Minimum order and carts", label="This week's store list (blank = all stores)",
+         kind="list", default=[],
+         help="Josh 12/14: when set, only these store numbers get routine product this week. Clear it after the run."),
     dict(key="one_cart_cap_hold", group="Minimum order and carts",
          label="Hold single-cart stores to meet the one-cart share", kind="bool", default=True,
          help="Off = single-cart stores are only offered a second cart; none is held to meet the share "
