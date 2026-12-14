@@ -102,6 +102,16 @@ CATALOG = [
               "wholesale first) waits a week; the freed stock adds full, selling carts to the stops that stay, "
               "and held stops come back best first when the budget has room. Directed / pre-built-only stops "
               "always ship and always count."),
+    dict(key="max_carts_per_store", group="Minimum order and carts", label="Most carts per store",
+         kind="int", default=0, min=0, max=10,
+         help="Josh 12/14: keep every store at or under this many carts (the lowest-value carts are cut and "
+              "their stock goes to other stores; the store's need comes back next week). 0 = no limit. "
+              "A store's own capacity in the store master, when lower, still wins."),
+    dict(key="fourth_cart_min_weekly_units", group="Minimum order and carts",
+         label="One cart over the limit only for stores selling at least this many units a week", kind="number",
+         default=120, min=0, max=1000,
+         help="Josh 12/14: 'under 4 max, only if they REALLY need it'. Measured on the store's actual last "
+              "4 weeks of sales (before any holiday lift). 0 = never allow the extra cart."),
     dict(key="min_carts_per_stop_by_grade", group="Minimum order and carts",
          label="Minimum carts per delivery stop, by store grade", kind="grade_int", min=0, max=4, allow_blank=True,
          default={"AA": 2, "A": 2, "B": 2, "C+": 1, "C": 1, "C-": 1, "D": 1},

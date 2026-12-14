@@ -3539,6 +3539,29 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # cut, their trays returned to need (recalculated next run), and the cut is logged. Inert
     # (NULL) until the business loads capacities — reported in data_quality.store_hard_block_data.
     cap_cut = {"stores": 0, "carts": 0, "units": 0}
+    # CART MAXIMUM (Josh 2026-12-14: "keep them under 4 max, only if they REALLY need it"): a
+    # store gets at most max_carts_per_store carts; one more only when its ACTUAL selling (sum of
+    # its 4-week store x SKU rates, before any lift) is at least fourth_cart_min_weekly_units.
+    # Stores already at or over their limit here get it as their capacity (so no later step adds
+    # carts to them); any other store that grows past it later is trimmed before the cart menu.
+    _mx_c = int(float(S.get("max_carts_per_store", 0) or 0))
+    _cart_lim = {}
+    cart_max = {"enabled": _mx_c > 0, "max": _mx_c, "stores_allowed_extra": 0, "stores_cut": 0,
+                "carts_cut": 0, "units_cut": 0, "wholesale_cut": 0.0}
+    if _mx_c > 0:
+        _wk_units = defaultdict(float)
+        for (_st, _sk), _l in lines.items():
+            _wk_units[_st] += float(_l.get("r4") or 0)
+        _hi = float(S.get("fourth_cart_min_weekly_units", 120) or 0)
+        cart_max["extra_cart_min_weekly_units"] = _hi
+        for _st in stores:
+            _cart_lim[_st] = _mx_c + (1 if _hi > 0 and _wk_units.get(_st, 0.0) >= _hi else 0)
+        cart_max["stores_allowed_extra"] = sum(1 for v in _cart_lim.values() if v > _mx_c)
+        for _st, _o in orders.items():
+            _s = stores.get(_st)
+            if _s is not None and len(_o["carts"]) >= _cart_lim.get(_st, _mx_c) and (
+                    not _s.get("capacity_carts") or int(_s["capacity_carts"]) > _cart_lim[_st]):
+                _s["capacity_carts"] = _cart_lim[_st]
     for store_id in sorted(orders):
         _cap = (stores.get(store_id) or {}).get("capacity_carts")
         o = orders[store_id]
@@ -5751,6 +5774,45 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         raise ValueError(f"Allocation exceeds supply after the stop-minimum rebuild for {len(_over2)} SKU(s): "
                          f"{dict(list(_over2.items())[:5])}")
 
+    # CART MAXIMUM, final pass (Josh 12/14): a store that grew past its limit in a later step loses
+    # its lowest-value routine carts; directed / pre-built carts are kept first. Stock goes back
+    # to the pool; the store's need returns next week.
+    if _mx_c > 0:
+        for st_id in sorted(orders):
+            o = orders[st_id]
+            lim = _cart_lim.get(st_id, _mx_c)
+            if len(o["carts"]) <= lim:
+                continue
+            by_sku = {l["sku_id"]: l for l in o["lines"]}
+            def _prot(c):
+                return any((by_sku.get(x[1]) or {}).get("directed_trays") or (by_sku.get(x[1]) or {}).get("variety_codes")
+                           or (sku_info.get(x[1]) or {}).get("family") == "Prebuilt Cart" for x in c["contents"])
+            ranked = sorted(o["carts"], key=lambda c: (not _prot(c), -(c.get("wholesale_value") or 0), c["cart_number"]))
+            keep, drop = ranked[:lim], ranked[lim:]
+            deny = store_deny.get(st_id, NO_DENY)
+            for c in drop:
+                for (_pos, sk, tr, u, _k, _pid) in c["contents"]:
+                    l = by_sku.get(sk)
+                    if l:
+                        l["alloc_trays"] = max(0, l.get("alloc_trays", 0) - tr)
+                        l["alloc_units"] = max(0, l.get("alloc_units", 0) - u)
+                    pools.give_back(sk, u, deny)
+                    alloc_units_total -= u
+                    cart_max["units_cut"] += u
+                cart_max["wholesale_cut"] += float(c.get("wholesale_value") or 0)
+            keep = sorted(keep, key=lambda c: c["cart_number"])
+            for i, c in enumerate(keep, 1):
+                c["cart_number"] = i
+            o["carts"] = keep
+            cart_max["stores_cut"] += 1
+            cart_max["carts_cut"] += len(drop)
+            decide("cart_max", f"Order cut to {lim} carts (most carts per store): {len(drop)} cart(s) removed, "
+                               f"need returns next week", store_id=st_id, severity="info", carts_cut=len(drop))
+        cart_max["wholesale_cut"] = round(cart_max["wholesale_cut"], 2)
+        log(f"Cart maximum {_mx_c} (+1 at stores selling >= {cart_max.get('extra_cart_min_weekly_units')}u/wk, "
+            f"{cart_max['stores_allowed_extra']} stores): {cart_max['stores_cut']} stores cut in the final pass, "
+            f"{cart_max['carts_cut']} carts, {cart_max['units_cut']:,}u, ${cart_max['wholesale_cut']:,.0f}")
+
     # WEEKLY CART MENU (leadership 11/25: at most max_cart_configs unique cart configurations a
     # week, directed and pre-built included; the pack team builds carts from named kits). The
     # menu is chosen from this week's own routine carts (each already physically valid and full
@@ -6960,6 +7022,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "fill_open_positions": fillpos,
         "final_full_cart_guard": guard,
         "every_shelf_full": fullsh,
+        "cart_max": cart_max,
         "second_chance_carts": second,
         "stop_minimum": stopmin,
         "stop_budget": budget,
