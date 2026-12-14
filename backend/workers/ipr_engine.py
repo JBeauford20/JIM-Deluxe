@@ -5989,7 +5989,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _before_wh += sum(c["wholesale_value"] for c in rc)
             for c in rc:
                 sig = _msig(c)
-                ph = SR.cart_physical(c["contents"], skip_fullness=True)
+                ph = SR.cart_physical(c["contents"], skip_fullness=True, count_cap=shelf_count_cap)
                 if (sig not in _tmpl and c["tray_fill"] >= min_cart_fill - 1e-9 and not ph["shelves_too_wide"]
                         and not ph["over_height"] and not ph["over_shelf_cap"]
                         and not _routine_shelves_not_full(c, by)):
@@ -7001,7 +7001,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                   for l in o["lines"])
         _any_full = any(c["tray_fill"] >= min_cart_fill - 1e-9 for c in _rcs)
         for c in o["carts"]:
-            ph = SR.cart_physical(c["contents"], skip_fullness=True)
+            ph = SR.cart_physical(c["contents"], skip_fullness=True, count_cap=shelf_count_cap)
             _phys["shelves_too_wide"] += ph["shelves_too_wide"]
             _phys["carts_over_95in"] += ph["over_height"]
             _phys["carts_over_shelf_cap"] += ph["over_shelf_cap"]
