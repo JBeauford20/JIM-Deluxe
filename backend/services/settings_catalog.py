@@ -288,6 +288,13 @@ CATALOG = [
          label="Two different products may share one shelf", kind="bool", default=True,
          help="Josh 11/25. Two part-filled shelves of different products are combined onto one shelf when "
               "they fit together (shelf height = the taller product). Never more than two products per shelf."),
+    dict(key="sizing_horizon_weeks", group="Sell-through gates",
+         label="Weeks of selling a plant order is sized to cover (refill ceiling)", kind="number",
+         default=5, min=3, max=13,
+         help="Jason 12/14 (2027 direction): keep each family between about 5 weeks of supply (floor) and "
+              "10 weeks (ceiling) and refill toward the ceiling. Each tray is planned while it adds sales within "
+              "this many weeks after it lands. 5 = the old 35-day sizing. D-store core plants never use less "
+              "than their own sell-down weeks. Reports still show 35-day sell-through."),
     dict(key="accessory_horizon_weeks", group="Sell-through gates",
          label="Climb-itt accessories: weeks a box is given to sell", kind="number", default=13, min=5, max=52,
          help="Josh 12/07: hard goods do not expire (their shelf life is fixed in the engine and is not a "
@@ -472,6 +479,14 @@ CATALOG = [
          help="Forecast is never below this share of the store's benchmark rate (seasonally adjusted), "
               "so lines starved of supply do not vanish. With selling-week history on, the benchmark is "
               "June-July's typical week; otherwise the Apr-Jul average."),
+    dict(key="forward_demand_lift", group="Demand and goal",
+         label="Selling lift expected after this order lands (x recent selling rate)", kind="number",
+         default=1.0, min=0.5, max=3.0,
+         help="Josh 12/14: rates come from recent weeks, so an order that lands in a busier season is sized "
+              "too small. Every routine store x SKU weekly rate is multiplied by this before sizing. "
+              "Last year late December sold about 1.8x and January about 2.7x a November week (non-holiday "
+              "product), and holiday markdowns free space. Set it for holiday / January ship weeks and put "
+              "it back to 1.0 after. Directed shipments are not changed."),
     dict(key="peak_seasonal_index", group="Demand and goal",
          label="Normal selling by month, as a share of a June-July week", kind="map_pct",
          default=PEAK_SEASONAL_INDEX, min=0, max=2,

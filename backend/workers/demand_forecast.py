@@ -51,11 +51,14 @@ def ceiling_packs(r, s, h, p, a=BASE["a"], f=BASE["f_plant"], min_share=0.5):
     return max(0, int(math.floor(D / unit + 1.0 - min_share + 1e-9)))
 
 
-def horizon_weeks(store_grade, family, d_weeks=D_HORIZON_WEEKS, h2o_terr=frozenset({"H2O", "Terrarium"})):
-    """35 days for every grade; 70 for D-store core plants and accessories (never H2O/Terrarium)."""
+def horizon_weeks(store_grade, family, d_weeks=D_HORIZON_WEEKS, h2o_terr=frozenset({"H2O", "Terrarium"}),
+                  base_weeks=None):
+    """35 days (or base_weeks, the sizing_horizon_weeks setting) for every grade; D-store core plants
+    and accessories at least d_weeks (never H2O/Terrarium)."""
+    base = HORIZON_WEEKS if base_weeks is None else base_weeks
     if str(store_grade or "").upper() == "D" and family not in h2o_terr:
-        return d_weeks
-    return HORIZON_WEEKS
+        return max(d_weeks, base)
+    return base
 
 
 def sellable_fraction(is_hard_good, case=BASE):

@@ -581,6 +581,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # DETERMINISTICALLY and BOUNDED here, and the independent scenario audit verifies the
     # result after the run). Only approved + active scenarios reach this query.
     scn_max_mult = float(S.get("scenario_max_multiplier", 3.0) or 3.0)
+    fwd_lift = max(0.5, min(3.0, float(S.get("forward_demand_lift", 1.0) or 1.0)))
     scn_boost_cap = float(S.get("scenario_priority_boost_cap", 0.2) or 0.2)
     cur.execute("""SELECT 1 FROM information_schema.columns
                    WHERE table_name = 'planning_scenarios' AND column_name = 'status'""")
@@ -955,10 +956,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     mg_a = float(S.get("forecast_pace_factor", DF.BASE["a"]) or DF.BASE["a"])
     mg_f = float(S.get("plant_sellable_fraction", DF.BASE["f_plant"]) or DF.BASE["f_plant"])
     cart_st_min = float(S.get("cart_min_sellthrough", 0.68) or 0)     # blended, grade horizon
+    # Jason 12/14: refill toward a ~10-week ceiling (5 = the old 35-day sizing)
+    size_h_wk = float(S.get("sizing_horizon_weeks", DF.HORIZON_WEEKS) or DF.HORIZON_WEEKS)
 
     def line_horizon(l):
         return DF.horizon_weeks(store_cadence(l["store_id"])[0], l["family"],
-                                d_weeks=int(sell_down.get("D", DF.D_HORIZON_WEEKS)) or DF.D_HORIZON_WEEKS)
+                                d_weeks=int(sell_down.get("D", DF.D_HORIZON_WEEKS)) or DF.D_HORIZON_WEEKS,
+                                base_weeks=size_h_wk)
 
     def line_f(l):
         return DF.BASE["f_hard"] if l.get("accessory") else mg_f
@@ -1617,6 +1621,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     method = f"{method} × scenario '{_a['label']}' ({_m:g}x)"
                     scn_fx[_a["adj_id"]]["lines"] += 1
                     scn_fx[_a["adj_id"]]["stores"].add(store_id)
+        # forward selling lift (Josh 12/14: holiday / January sell more than the recent weeks)
+        if fwd_lift != 1.0 and not _dir:
+            fc *= fwd_lift
+            method = f"{method} × forward selling lift {fwd_lift:g}x"
         if fc < min_rate and not _dir:
             continue                        # no velocity → not in scope (Josh: only ship velocity)
 
@@ -3593,6 +3601,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         """Every-shelf-full pass (complete partial shelves, else cut; push stores whose routine
         order then fills no cart). Runs before the partial-cart trim and again after config merge."""
         nonlocal alloc_units_total
+        # lines the store sells that are NOT on its order: shelf partners (Josh 2026-12-14: "we can
+        # pair any item with any item as long as the tray math makes sense" - any family, H2O,
+        # terrarium and accessories included; tray limits and ShelfKit fit still apply)
+        _off_order = defaultdict(list)
+        for (_st, _sk), _l in lines.items():
+            if ((_st, _sk) not in ship and _sk in pack and _l.get("plannable") and (_l.get("fc") or 0) > 0
+                    and not _l.get("seasonal_push")):
+                _off_order[_st].append((_sk, _l))
         def _is_prot_line(l):
             return bool(l.get("directed_trays") or l.get("variety_codes")
                         or (sku_info[l["sku_id"]].get("family") or "") == "Prebuilt Cart")
@@ -3673,10 +3689,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                         _fill = [((store_id, sk_), lines[(store_id, sk_)]) for sk_ in _push_cfg
                                  if (store_id, sk_) in lines and (store_id, sk_) not in ship
                                  and lines[(store_id, sk_)].get("seasonal_push")]
+                        # Josh 2026-12-14: the partner may be ANY soil product the store sells, not only
+                        # one already on its order (the "already on the order" limit is removed)
+                        _fill += [((store_id, sk_), l_) for sk_, l_ in _off_order.get(store_id, ())
+                                  if (store_id, sk_) not in ship]
                         for (st_, sk_), l in list(ship.items()) + _fill:
                             if (st_ != store_id or sk_ not in pack or not l.get("plannable") or _is_prot_line(l)
-                                    or l.get("oh_conflict") or l.get("conf") == "UNUSABLE" or l["fc"] <= 0
-                                    or l["family"] in H2O_TERR_FAMILIES):
+                                    or l.get("oh_conflict") or l.get("conf") == "UNUSABLE" or l["fc"] <= 0):
                                 continue
                             q = pack[sk_]["profile_id"]
                             if q == pid:
@@ -3698,7 +3717,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                     t = 0
                                     break
                                 if (l.get("tray_cap") is not None and l.get("alloc_trays", 0) + t > l["tray_cap"]) \
-                                        or pools.left(l["sku_id"], deny) < t * l["upt"]:
+                                        or pools.left(l["sku_id"], deny) < t * l["upt"] \
+                                        or (l["family"] in H2O_TERR_FAMILIES and ht_store_max > 0
+                                            and sum(x.get("alloc_trays", 0) or 0 for x in o["lines"]
+                                                    if x["family"] in H2O_TERR_FAMILIES) + t > ht_store_max):
                                     t = 0
                                     break
                                 mu = _next_units(l, t - 1)
@@ -3726,7 +3748,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                             l["shelf_completion_trays"] = l.get("shelf_completion_trays", 0) + a
                             if l not in o["lines"]:
                                 o["lines"].append(l)
-                            if l.get("seasonal_push"):
+                            if l.get("seasonal_push") or (store_id, l["sku_id"]) not in ship:
                                 # a filler line joins the order here: it takes the store-level fields
                                 # (grade, coverage, ...) of the line whose shelf it finishes
                                 for _k, _v in plines[0].items():
