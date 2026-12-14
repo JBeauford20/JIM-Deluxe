@@ -1333,6 +1333,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # first; a week where the store shipped or was not due ends/skips the streak).
     min_full_carts = int(S.get("min_order_full_carts", 1) or 0)
     min_cart_fill = float(S.get("min_cart_fill_pct", 0.9) or 0.9)
+    # Josh 2026-12-14: no shelf-count rule (5, or 4 with 17cm) when shelf_count_cap is off; the
+    # 95 in cart height and each profile's max shelves on file decide how many shelves a cart takes.
+    shelf_count_cap = str(S.get("shelf_count_cap", True)).lower() not in ("false", "0", "no")
+    SHELF_CAP = CART_SHELVES if shelf_count_cap else SK.HEIGHT_ONLY_MAX_SHELVES
+    # Josh 2026-12-14: cart_fill_basis "height" = a cart is full when its filled shelves use at least
+    # min_cart_fill_pct of the cart's 95 in (each shelf counts its rung x how full it is); "slots" =
+    # shelf-equivalents of trays over the shelves the cart can hold (the earlier rule).
+    fill_basis = str(S.get("cart_fill_basis", "slots") or "slots").strip().lower()
     # Sell-through cover limit: TPC target is 60% sold within 28 days of delivery (Frank Paul,
     # 2026-11-20), so stock after a delivery should not exceed 4 wks / 0.6 = 6.7 wks of forecast.
     max_cover_wk = float(S.get("max_cover_weeks_after_delivery", 4 / 0.6) or 4 / 0.6)
@@ -1346,14 +1354,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     if _pr:
         cur.execute("""SELECT run_id::text AS run_id, store_id, decision_type FROM run_decisions
                        WHERE run_id = ANY(%s::uuid[]) AND store_id IS NOT NULL
-                         AND decision_type IN ('pushed_min_cart', 'held_stop_minimum', 'held_stop_budget', 'not_due')""", (_pr,))
+                         AND decision_type IN ('pushed_min_cart', 'held_stop_minimum', 'held_stop_budget', 'held_one_cart_cap', 'not_due')""", (_pr,))
         _ph = defaultdict(lambda: [set() for _ in _pr])
         for r in cur.fetchall():
             _ph[r["store_id"]][_pr.index(r["run_id"])].add(r["decision_type"])
         for st_id, weeks in _ph.items():
             n = 0
             for kinds in weeks:
-                if kinds & {"pushed_min_cart", "held_stop_minimum", "held_stop_budget"}:
+                if kinds & {"pushed_min_cart", "held_stop_minimum", "held_stop_budget", "held_one_cart_cap"}:
                     n += 1            # held under the stop minimum counts as a push (need grows)
                 elif "not_due" in kinds:
                     continue
@@ -3015,7 +3023,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             carts = []
             for pids, frac, h, pmx, _its in shelves:
                 fits = [c for c in carts
-                        if len(c["sh"]) < min(CART_SHELVES, SK.max_shelves(set(c["pc"]) | set(pids)))
+                        if len(c["sh"]) < min(SHELF_CAP, SK.max_shelves(set(c["pc"]) | set(pids), shelf_count_cap))
                         and c["h"] + h <= CART_CEILING_IN and all(c["pc"][p_] < pmx[p_] for p_ in pids)]
                 if fits:
                     c = (min(fits, key=lambda c: (CART_CEILING_IN - c["h"] - h, len(c["sh"])))
@@ -3024,13 +3032,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     c = {"sh": [], "h": 0.0, "pc": defaultdict(int)}
                     carts.append(c)
                 c["sh"].append(frac)
+                c.setdefault("hf", []).append(min(1.0, frac) * h)
                 c["h"] += h
                 for p_ in pids:
                     c["pc"][p_] += 1
             fills = []
             for c in carts:
                 hit = c["h"] + MIN_SHELF_CLEAR_IN > CART_CEILING_IN
-                _mx = min(CART_SHELVES, SK.max_shelves(set(c["pc"])))
+                if fill_basis == "height":
+                    fills.append(sum(c.get("hf", [])) / CART_CEILING_IN)
+                    continue
+                _mx = min(SHELF_CAP, SK.max_shelves(set(c["pc"]), shelf_count_cap))
                 slots = len(c["sh"]) if (hit or len(c["sh"]) >= _mx) else _mx
                 fills.append(sum(c["sh"]) / slots)
             return fills
@@ -3405,7 +3417,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             pk0 = pack[l["sku_id"]]
             cap, pid0 = int(pk0["trays_per_shelf"]), pk0["profile_id"]
             h0 = float(pk0["clear_height_in"] or MIN_SHELF_CLEAR_IN)
-            pmax0 = min(CART_SHELVES, int(pk0["max_shelves"] or CART_SHELVES))
+            pmax0 = min(SHELF_CAP, int(pk0["max_shelves"] or CART_SHELVES))
             left, cur_c = l["alloc_trays"], None
             while left > 0:
                 take = min(left, cap)
@@ -3461,7 +3473,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             for it in items:
                 _pm.setdefault(it[4], int(pack[it[0]]["max_shelves"] or CART_SHELVES))
             fits = [c for c in carts
-                    if (len(c["shelves"]) < min(CART_SHELVES, SK.max_shelves(set(c["prof_ct"]) | set(_pm)))
+                    if (len(c["shelves"]) < min(SHELF_CAP, SK.max_shelves(set(c["prof_ct"]) | set(_pm), shelf_count_cap))
                         and c["height"] + h <= CART_CEILING_IN
                         and all(c["prof_ct"][p_] < m_ for p_, m_ in _pm.items()))]
             if fits:
@@ -3493,12 +3505,16 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             # one tray each is NOT a full cart.
             shelf_eq = sum(min(1.0, _sh_frac(items)) for _, items in ordered)
             ceiling_hit = c["height"] + MIN_SHELF_CLEAR_IN > CART_CEILING_IN
-            _maxsh = min(CART_SHELVES, SK.max_shelves({it[4] for _, its in ordered for it in its}))
+            _maxsh = min(SHELF_CAP, SK.max_shelves({it[4] for _, its in ordered for it in its}, shelf_count_cap))
             slots = len(ordered) if (ceiling_hit or len(ordered) >= _maxsh) else _maxsh
             tray_fill = shelf_eq / max(1, slots)
+            height_fill = sum(min(1.0, _sh_frac(items)) * _sh_h(items) for _, items in ordered) / CART_CEILING_IN
+            if fill_basis == "height":
+                tray_fill = height_fill
             phys_full = tray_fill >= min_cart_fill
             out.append({"cart_number": ci, "cart_type_id": "cc", "shelves_used": len(ordered),
                         "phys_full": phys_full, "tray_fill": round(tray_fill, 3),
+                        "height_fill": round(height_fill, 3), "height_in": round(c["height"], 1),
                         "total_units": sum(x[3] for x in contents), "contents": contents,
                         "is_full": len(ordered) >= _maxsh, "is_flagged": False,
                         "wholesale_value": round(wh_value, 2), "wholesale_incomplete": wh_missing,
@@ -4776,6 +4792,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     if (stopmin["enabled"] or budget["enabled"]) and not _builder_on:
         stopmin["skipped"] = budget["skipped"] = "needs cart_completion on and min_order_full_carts > 0"
         log("Stop rule skipped: it builds carts with the cart-completion estimator, which is off")
+    one_cap = {"enabled": False, "max_share": float(S.get("one_cart_max_share", 0) or 0)}
     if _builder_on and (second["enabled"] or stopmin["enabled"] or budget["enabled"]):
         _sc_lines = defaultdict(list)
         for (st_, sk_), l in ship.items():
@@ -5709,6 +5726,119 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 f"{budget['readmitted']:,} re-admitted, {budget['admitted_new']:,} new · exceptions "
                 f"{budget['exceptions']}")
 
+        # ONE-CART SHARE CAP (Jason's 2027 direction memo; Josh 2026-12-14: "42% of the stores got one
+        # cart when the memo said to keep it under 15%"). one_cart_max_share > 0: (1) every non-directed
+        # single-cart stop is offered a SECOND full routine cart from free stock, best stores first, with
+        # the shared builder and the same qualification (min fill, every shelf full, sell-through);
+        # (2) only if the share of single-cart stops is still over the cap are the lowest-ranked singles
+        # held (D first, lowest wholesale first), trays back to the pool; (3) the freed stock is offered
+        # to held stores (2 carts) and remaining singles again. A store is never cut to make the share.
+        one_cap = {"max_share": float(S.get("one_cart_max_share", 0) or 0), "enabled": False,
+                   "singles_before": 0, "stops_before": 0, "deepened": 0, "carts_added": 0,
+                   "wholesale_added": 0.0, "held": 0, "units_held": 0, "wholesale_held": 0.0,
+                   "held_by_grade": {}, "readmitted": 0, "singles_after": 0, "stops_after": 0}
+        if one_cap["max_share"] > 0:
+            one_cap["enabled"] = True
+            _GR1 = {g: i for i, g in enumerate(["D", "C-", "C", "C+", "B", "A", "AA"])}
+
+            def _single1(st_):
+                o_ = orders.get(st_)
+                return (bool(o_) and len(o_["carts"]) == 1
+                        and all(_is_routine(l) for l in o_["lines"] if l.get("alloc_trays", 0) > 0))
+
+            def _singles1():
+                return [st_ for st_ in orders if _single1(st_)]
+
+            def _stops1():
+                return sum(1 for o_ in orders.values() if o_["carts"])
+
+            def _over1():
+                return len(_singles1()) > one_cap["max_share"] * _stops1() + 1e-9
+
+            def _wh1(st_):
+                o_ = orders.get(st_)
+                return sum(c["wholesale_value"] for c in o_["carts"]) if o_ else 0.0
+
+            def _two1(st_id):
+                """Bring a single-cart (or held) store to two full routine carts; undone exactly if not."""
+                if (stores.get(st_id) or {}).get("capacity_carts"):
+                    return False
+                o_ = orders.get(st_id)
+                n0, wh0 = (len(o_["carts"]) if o_ else 0), _wh1(st_id)
+                _ids = set()
+                _ls0 = [l for l in (list(_sc_lines.get(st_id, [])) + list(_seed_lines.get(st_id, []))
+                                    + list(o_["lines"] if o_ else []))
+                        if not (id(l) in _ids or _ids.add(id(l)))]
+                if not _ls0:
+                    return False
+                outer = _snapshot(st_id, _ls0)
+                seed = _seeds.get(st_id)
+                if o_ and any(_is_routine(l) and l.get("alloc_trays", 0) > 0 for l in o_["lines"]):
+                    _hand_back_routine(st_id)
+                    seed = _seeds.get(st_id)
+                ok, info = _build_routine_carts(st_id, 2, "one_cart_cap", seed)
+                o2 = orders.get(st_id)
+                if not ok or not o2 or len(o2["carts"]) < 2:
+                    _restore(outer, st_id, _ls0)
+                    return False
+                one_cap["carts_added"] += len(o2["carts"]) - n0
+                one_cap["wholesale_added"] += _wh1(st_id) - wh0
+                decide("one_cart_cap_second_cart",
+                       f"{n0} -> {len(o2['carts'])} full routine carts (one-cart cap {one_cap['max_share']:.0%}), "
+                       f"+${_wh1(st_id) - wh0:,.0f}; projected sell-through {(info.get('sellthrough') or 0):.0%}",
+                       store_id=st_id, severity="info", carts_before=n0, carts_after=len(o2["carts"]))
+                return True
+
+            one_cap["singles_before"], one_cap["stops_before"] = len(_singles1()), _stops1()
+            # one_cart_cap_hold off: second carts only, a store is never held to meet the share
+            _hold1 = str(S.get("one_cart_cap_hold", True)).lower() not in ("false", "0", "no")
+            one_cap["hold"] = _hold1
+            if _over1():
+                _held1 = {}
+                for _rnd in range(3):
+                    changed = False
+                    for st_id in sorted(_singles1(), key=lambda x: (-_store_prio(x), x)):
+                        if _single1(st_id) and _two1(st_id):
+                            one_cap["deepened"] += 1
+                            changed = True
+                    while _hold1 and _over1():
+                        singles = sorted(_singles1(), key=lambda x: (_GR1.get(store_cadence(x)[0], 0), _wh1(x), x))
+                        if not singles:
+                            break
+                        st_id = singles[0]
+                        wh, g = _wh1(st_id), store_cadence(st_id)[0]
+                        u = _hand_back_routine(st_id)
+                        _held1[st_id] = (u, wh, g)
+                        _held_by_rule.add(st_id)
+                        decide("held_one_cart_cap",
+                               f"Routine order held this week ({u:,}u, ${wh:,.0f} wholesale, grade {g}): one cart "
+                               f"only, no second full cart could be built, and single-cart stops were over the "
+                               f"{one_cap['max_share']:.0%} cap. Trays back to the pool.",
+                               store_id=st_id, severity="info", units=u, wholesale=round(wh, 2), grade=g)
+                        changed = True
+                    for st_id in sorted([x for x in _held1 if not (orders.get(x) or {}).get("carts")],
+                                        key=lambda x: (-_store_prio(x), x)):
+                        if _two1(st_id):
+                            _held1.pop(st_id)
+                            _held_by_rule.discard(st_id)
+                            decisions[:] = [d_ for d_ in decisions
+                                            if not (d_[0] == "held_one_cart_cap" and d_[1] == st_id)]
+                            one_cap["readmitted"] += 1
+                            changed = True
+                    if not changed:
+                        break
+                one_cap["held"] = len(_held1)
+                one_cap["units_held"] = sum(v[0] for v in _held1.values())
+                one_cap["wholesale_held"] = round(sum(v[1] for v in _held1.values()), 2)
+                one_cap["held_by_grade"] = dict(Counter(v[2] for v in _held1.values()))
+            one_cap["wholesale_added"] = round(one_cap["wholesale_added"], 2)
+            one_cap["singles_after"], one_cap["stops_after"] = len(_singles1()), _stops1()
+            log(f"One-cart cap {one_cap['max_share']:.0%}: single-cart stops {one_cap['singles_before']:,}/"
+                f"{one_cap['stops_before']:,} -> {one_cap['singles_after']:,}/{one_cap['stops_after']:,} · "
+                f"{one_cap['deepened']:,} given a second cart (+{one_cap['carts_added']:,} carts, "
+                f"+${one_cap['wholesale_added']:,.0f}) · {one_cap['held']:,} held (${one_cap['wholesale_held']:,.0f}) "
+                f"· {one_cap['readmitted']:,} re-admitted at two carts")
+
         # DEMAND-CONVERSION AUDIT (Josh 11/25: "the audits should catch these"): every due store left
         # without a routine cart is tested against the stock still free at the END of the run. If its
         # proven sellers and that stock could have built its full carts (the stop minimum when on)
@@ -6172,9 +6302,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 return max(float(SK.PROFILE_FIT[pid][2]) if pid in SK.PROFILE_FIT
                            else float(pack[sk]["clear_height_in"] or MIN_SHELF_CLEAR_IN) for sk, _t, pid in b)
 
-            _pmax = defaultdict(lambda: CART_SHELVES)
+            _pmax = defaultdict(lambda: SHELF_CAP)
             for sk_, v_ in pack.items():
-                _pmax[v_["profile_id"]] = min(_pmax[v_["profile_id"]], int(v_["max_shelves"] or CART_SHELVES))
+                _pmax[v_["profile_id"]] = min(_pmax[v_["profile_id"]], int(v_["max_shelves"] or SHELF_CAP))
             _cap_of = lambda pid, skus: min(int(pack[sk]["trays_per_shelf"] or 1) for sk in skus)
             _mcarts = []
             for st_id in sorted(_rstores):
@@ -6935,6 +7065,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                  - routing["single_cart_stops_directed_only"], 0, "==", "routing",
                  informational=stop_rule != "minimum" or not _stop_strict, stop_rule=stop_rule,
                  directed_only_exceptions=routing["single_cart_stops_directed_only"]),
+        SR.check("single_cart_share", round((routing["single_cart_stops"] - routing["single_cart_stops_directed_only"])
+                                            / max(1, sum(1 for o_ in orders.values() if o_["carts"])), 4),
+                 one_cap.get("max_share") or 0.15, "<=", "routing", informational=not one_cap.get("enabled"),
+                 note="one-cart stops (not directed-only) as a share of all stops; Jason's 2027 memo: under 15%"),
         SR.check("directed_only_stops", sum(1 for v in _stop_info.values() if v[1]), 0, "==", "routing",
                  informational=True, note="approved directed / pre-built-only stops: exceptions, never touched",
                  single_cart=routing["single_cart_stops_directed_only"]),
@@ -7023,6 +7157,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "final_full_cart_guard": guard,
         "every_shelf_full": fullsh,
         "cart_max": cart_max,
+        "one_cart_cap": one_cap,
+        "shelf_rules": {"count_cap": shelf_count_cap, "max_shelves_without_count_cap": SK.HEIGHT_ONLY_MAX_SHELVES,
+                        "fill_basis": fill_basis, "min_cart_fill_pct": min_cart_fill,
+                        "cart_height_in": CART_CEILING_IN},
         "second_chance_carts": second,
         "stop_minimum": stopmin,
         "stop_budget": budget,

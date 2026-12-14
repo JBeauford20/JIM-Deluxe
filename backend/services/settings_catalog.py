@@ -102,6 +102,24 @@ CATALOG = [
               "wholesale first) waits a week; the freed stock adds full, selling carts to the stops that stay, "
               "and held stops come back best first when the budget has room. Directed / pre-built-only stops "
               "always ship and always count."),
+    dict(key="cart_fill_basis", group="Minimum order and carts", label="How cart fill is measured",
+         kind="choice", default="slots", choices=["slots", "height"],
+         help="Josh 12/14: 'height' = a cart is full when its filled shelves use at least the minimum fill "
+              "share of the cart's 95 in (each shelf counts its height x how full it is); 'slots' = trays "
+              "over the shelves the cart can hold (earlier rule)."),
+    dict(key="shelf_count_cap", group="Minimum order and carts", label="Cap carts at 5 shelves (4 with 17cm)",
+         kind="bool", default=True,
+         help="Josh 12/14: off = no shelf-count rule; the 95 in cart height and each tray type's max shelves "
+              "on file decide (e.g. six 15 in Littles shelves)."),
+    dict(key="one_cart_max_share", group="Minimum order and carts", label="Most single-cart stops (share of stops)",
+         kind="pct", default=0.0, min=0.0, max=1.0,
+         help="Jason's 2027 memo / Josh 12/14: keep one-cart stops under this share. Single-cart stores are "
+              "offered a second full cart first, best stores first; only if still over, the lowest-ranked "
+              "are held. 0 = off."),
+    dict(key="one_cart_cap_hold", group="Minimum order and carts",
+         label="Hold single-cart stores to meet the one-cart share", kind="bool", default=True,
+         help="Off = single-cart stores are only offered a second cart; none is held to meet the share "
+              "(Jason's memo: a needy store gets a second cart, never held)."),
     dict(key="max_carts_per_store", group="Minimum order and carts", label="Most carts per store",
          kind="int", default=0, min=0, max=10,
          help="Josh 12/14: keep every store at or under this many carts (the lowest-value carts are cut and "

@@ -87,7 +87,7 @@ def routing_feasibility(stop_info, region_of, capacity=45, max_stops=20):
 
 
 # ── physical (pack team) findings for one cart ──────────────────────────────
-def cart_physical(contents, skip_fullness=False):
+def cart_physical(contents, skip_fullness=False, count_cap=True):
     """contents: [(pos, sku_id, trays, units, kit, profile_id), ...] of one cart.
     Returns counts {shelves_too_wide, over_height, over_shelf_cap, shelves_not_full, height_in}.
     skip_fullness: directed / pre-built carts are not held to every-shelf-full."""
@@ -101,7 +101,7 @@ def cart_physical(contents, skip_fullness=False):
                                            if SK.fits_shelf(its) and not SK.shelf_is_full(its))
     return {"shelves_too_wide": too_wide,
             "over_height": int(height > SK.CC_MAX_HEIGHT_IN),
-            "over_shelf_cap": int(len(layers) > min(SK.CC_MAX_SHELVES, SK.max_shelves(pids))),
+            "over_shelf_cap": int(len(layers) > SK.max_shelves(pids, count_cap)),
             "shelves_not_full": not_full, "height_in": height}
 
 

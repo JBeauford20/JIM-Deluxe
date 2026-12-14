@@ -87,6 +87,15 @@ def shelf_rung(pids, default=21):
     return max((PROFILE_FIT.get(p, (None, None, default))[2] for p in pids), default=0)
 
 
-def max_shelves(pids):
-    """Shelf cap for a cart holding these profiles: 4 with any 17cm, else 5."""
+MIN_RUNG_IN = 15
+HEIGHT_ONLY_MAX_SHELVES = CC_MAX_HEIGHT_IN // MIN_RUNG_IN      # 6: the most 15 in shelves 95 in holds
+
+
+def max_shelves(pids, count_cap=True):
+    """Shelf cap for a cart holding these profiles: 4 with any 17cm, else 5 (count rule).
+    count_cap=False (Josh 2026-12-14, setting shelf_count_cap off): no shelf-count rule; the
+    95 in height and each profile's own max shelves on file decide, so the only cap here is
+    the most shelves the height can physically hold."""
+    if not count_cap:
+        return HEIGHT_ONLY_MAX_SHELVES
     return CC_17CM_MAX_SHELVES if TALL_17CM_PROFILES & set(pids) else CC_MAX_SHELVES

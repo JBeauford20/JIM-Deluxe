@@ -118,7 +118,8 @@ def _store_id(v):
 
 def load_run(cur, run_id: str) -> dict | None:
     """Everything run-specific the builders need (RealDictCursor)."""
-    cur.execute("SELECT id, batch_id, shipping_week, engine_version FROM recommendation_runs "
+    cur.execute("SELECT id, batch_id, shipping_week, engine_version, "
+                "ipr_summary->'shelf_rules'->>'count_cap' AS shelf_count_cap FROM recommendation_runs "
                 "WHERE id = %s", (run_id,))
     run = cur.fetchone()
     if not run:
@@ -157,7 +158,8 @@ def load_run(cur, run_id: str) -> dict | None:
             if x.get(k) is not None:
                 x[k] = str(x[k])
     return {"run": {"id": str(run["id"]), "batch_id": str(run["batch_id"]) if run["batch_id"] else None,
-                    "shipping_week": run["shipping_week"], "engine_version": run.get("engine_version")},
+                    "shipping_week": run["shipping_week"], "engine_version": run.get("engine_version"),
+                    "shelf_count_cap": str(run.get("shelf_count_cap") or "true").lower() != "false"},
             "orders": orders, "carts": carts, "shelves": shelves, "loads": loads,
             "assignments": assignments}
 

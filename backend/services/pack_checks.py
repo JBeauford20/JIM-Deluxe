@@ -47,18 +47,20 @@ def cart_layers(shelves):
     return dict(out)
 
 
-def check_cart(layers):
-    """Physical findings for one cart: list of (severity, check, title, detail)."""
+def check_cart(layers, count_cap=True):
+    """Physical findings for one cart: list of (severity, check, title, detail).
+    count_cap=False: the run had the shelf-count rule off (shelf_count_cap), so only height,
+    width and fill are checked."""
     f = []
     n = len(layers)
     rungs = {L: shelf_rung({it[0] for it in its}) for L, its in layers.items()}
     height = sum(rungs.values())
     has17 = any(it[0] in ("box17",) for its in layers.values() for it in its)
-    if n > CC_MAX_SHELVES:
+    if count_cap and n > CC_MAX_SHELVES:
         f.append(("High", "B", "Cart over 5 shelves", f"{n} shelves"))
     if height > CC_MAX_HEIGHT_IN:
         f.append(("High", "B", "Cart over 95 in", f"{height} in ({' + '.join(str(rungs[L]) for L in sorted(rungs))})"))
-    if has17 and n > CC_17CM_MAX_SHELVES:
+    if count_cap and has17 and n > CC_17CM_MAX_SHELVES:
         f.append(("Medium", "B", "17cm cart over 4 shelves", f"{n} shelves on a cart carrying 17cm"))
     for L, its in sorted(layers.items()):
         w = shelf_width([(p, t) for p, t, _, _ in its])
@@ -118,7 +120,8 @@ def run_checks(model, ref, rows, kit_name_of=None, wire_clip_unconfirmed=True):
     for c in model.get("carts", []):
         route = route_of.get(c["id"], "UNROUTED")
         kit = kit_name_of.get(c["id"], c.get("config_code"))
-        for sev, chk, title, detail in check_cart(cart_layers(sh_by_cart.get(c["id"], []))):
+        for sev, chk, title, detail in check_cart(cart_layers(sh_by_cart.get(c["id"], [])),
+                                                  count_cap=model.get("run", {}).get("shelf_count_cap", True)):
             fix = {"A": "Rebuild the shelf: move or cut the lowest-retail tray (Sarah decides)",
                    "B": "Cut the lowest-value tray/shelf or move a shelf to the store's other cart (Sarah decides)",
                    "C": "Fix the build in the plan"}[chk]
