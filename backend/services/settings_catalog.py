@@ -325,8 +325,9 @@ CATALOG = [
               "they fit together (shelf height = the taller product). Never more than two products per shelf."),
     dict(key="sizing_horizon_weeks", group="Sell-through gates",
          label="Weeks of selling a plant order is sized to cover (refill ceiling)", kind="number",
-         default=5, min=3, max=13,
-         help="Jason 12/14 (2027 direction): keep each family between about 5 weeks of supply (floor) and "
+         default=5, min=3, max=20,
+         help="Past about 13 weeks soil plants outlast their ~90-day freshness (Josh 12/14 allowed up to 20 "
+              "when overstock is acceptable). Jason 12/14 (2027 direction): keep each family between about 5 weeks of supply (floor) and "
               "10 weeks (ceiling) and refill toward the ceiling. Each tray is planned while it adds sales within "
               "this many weeks after it lands. 5 = the old 35-day sizing. D-store core plants never use less "
               "than their own sell-down weeks. Reports still show 35-day sell-through."),
