@@ -1339,6 +1339,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # other store gets routine product. Empty = every store as usual.
     _store_allow = {str(x).strip() for x in (S.get("store_allowlist") or []) if str(x).strip()}
     shelf_count_cap = str(S.get("shelf_count_cap", True)).lower() not in ("false", "0", "no")
+    fam_ceiling_wk = float(S.get("family_ceiling_weeks", 0) or 0)
+    fam_floor_wk = float(S.get("family_floor_weeks", 0) or 0)
     SHELF_CAP = CART_SHELVES if shelf_count_cap else SK.HEIGHT_ONLY_MAX_SHELVES
     # Josh 2026-12-14: cart_fill_basis "height" = a cart is full when its filled shelves use at least
     # min_cart_fill_pct of the cart's 95 in (each shelf counts its rung x how full it is); "slots" =
@@ -1454,6 +1456,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if _ftl is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _ftl):
             l["tray_cap"] = _ftl
             _why = f"{(sku_info.get(l['sku_id']) or {}).get('family')} limit {_ftl} trays per store"
+        _fcap = l.get("fam_cap_trays")
+        if _fcap is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _fcap):
+            l["tray_cap"] = _fcap
+            _why = (f"family ceiling: {l['family']} at this store would land over "
+                    f"{fam_ceiling_wk:g} weeks of supply")
         if l["tray_cap"] is not None and trays > l["tray_cap"]:
             l["trays_before_tray_cap"] = trays
             trays = l["tray_cap"]
@@ -2370,6 +2377,49 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         store_due[st_id] = (due, cg, cw, nxt)
     log(f"Fill-to-cart: {len(extended):,} due stores extended to fill one CC cart "
         f"(avg +{(sum(extended.values()) / len(extended)) if extended else 0:.1f} wk coverage)")
+
+    # FAMILY CEILING (Jason 12/14 review of Week 52: "don't ship a family to a store that's already
+    # over 10 weeks of it"; 2027 memo floor ~5 / ceiling ~10). family_ceiling_weeks > 0: per store x
+    # plant family, room = ceiling x weekly rate - stock at arrival (on hand + on the road); the room
+    # is split over the family's lines by rate and kept as a tray cap every later step honours.
+    # family_floor_weeks > 0: a family still at or above that many weeks at landing gets nothing.
+    # Rate basis (family_ceiling_rate): "unlifted" = the demand estimate before forward_demand_lift
+    # (default; recent sales alone read zero at stores that ran out), "forecast" = as sized.
+    fam_ceil = {"weeks": fam_ceiling_wk, "floor": fam_floor_wk, "families_capped": 0, "families_closed": 0,
+                "lines_capped": 0, "trays_cut": 0}
+    if fam_ceiling_wk > 0:
+        _lift = float(S.get("forward_demand_lift", 1.0) or 1.0)
+        _basis = str(S.get("family_ceiling_rate", "unlifted") or "unlifted").lower()
+        _grp = defaultdict(list)
+        for l in lines.values():
+            if (l["plannable"] and not l.get("directed_trays") and not l.get("accessory")
+                    and l["family"] not in H2O_TERR_FAMILIES and (l.get("fc") or 0) > 0):
+                _grp[(l["store_id"], l["family"])].append(l)
+        for (_st, _fam), ls in _grp.items():
+            if _basis == "pace":          # recent selling only: the better of 4 and 13 weeks, no lift
+                rate = {id(l): max(float(l.get("r4") or 0), float(l.get("r13") or 0)) for l in ls}
+            else:
+                rate = {id(l): (l["fc"] / _lift if _basis == "unlifted" and _lift > 0 else l["fc"]) for l in ls}
+            r_tot = sum(rate.values())
+            stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
+            if r_tot <= 0:
+                continue
+            closed = fam_floor_wk > 0 and stock / r_tot >= fam_floor_wk
+            room = 0.0 if closed else max(0.0, fam_ceiling_wk * r_tot - stock)
+            before = sum(l["trays"] for l in ls)
+            for l in ls:
+                l["fam_cap_trays"] = int(math.floor(room * rate[id(l)] / r_tot / max(1, l["upt"]) + 0.5))
+                size_line(l)
+            cut = before - sum(l["trays"] for l in ls)
+            if closed:
+                fam_ceil["families_closed"] += 1
+            if cut > 0:
+                fam_ceil["families_capped"] += 1
+                fam_ceil["lines_capped"] += sum(1 for l in ls if l.get("trays_before_tray_cap"))
+                fam_ceil["trays_cut"] += cut
+        log(f"Family ceiling {fam_ceiling_wk:g} wks (floor {fam_floor_wk:g}, {_basis} rate): "
+            f"{fam_ceil['families_capped']:,} store families cut by {fam_ceil['trays_cut']:,} trays, "
+            f"{fam_ceil['families_closed']:,} closed at the floor")
 
     service = {}            # (store, family) -> (status, conversion, confidence)
     for k in fam_vel:
@@ -5876,6 +5926,27 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                 changed = True
                     if not changed:
                         break
+                # held single-cart stores come back at ONE cart, best first, while single-cart stops stay
+                # within the share (the hold pass and later two-cart builds can leave room under it)
+                one_cap["readmitted_single"] = 0
+                for st_id in sorted([x for x in _held1 if not (orders.get(x) or {}).get("carts")],
+                                    key=lambda x: (-_store_prio(x), x)):
+                    if len(_singles1()) + 1 > one_cap["max_share"] * (_stops1() + 1) + 1e-9:
+                        break
+                    if (stores.get(st_id) or {}).get("capacity_carts"):
+                        continue
+                    _ids = set()
+                    _ls0 = [l for l in (list(_sc_lines.get(st_id, [])) + list(_seed_lines.get(st_id, [])))
+                            if not (id(l) in _ids or _ids.add(id(l)))]
+                    outer = _snapshot(st_id, _ls0)
+                    ok, info = _build_routine_carts(st_id, 1, "one_cart_cap", _seeds.get(st_id))
+                    if not ok or not (orders.get(st_id) or {}).get("carts"):
+                        _restore(outer, st_id, _ls0)
+                        continue
+                    _held1.pop(st_id)
+                    _held_by_rule.discard(st_id)
+                    decisions[:] = [d_ for d_ in decisions if not (d_[0] == "held_one_cart_cap" and d_[1] == st_id)]
+                    one_cap["readmitted_single"] += 1
                 one_cap["held"] = len(_held1)
                 one_cap["units_held"] = sum(v[0] for v in _held1.values())
                 one_cap["wholesale_held"] = round(sum(v[1] for v in _held1.values()), 2)
@@ -7212,6 +7283,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "every_shelf_full": fullsh,
         "cart_max": cart_max,
         "one_cart_cap": one_cap,
+        "family_ceiling": fam_ceil,
         "shelf_rules": {"count_cap": shelf_count_cap, "max_shelves_without_count_cap": SK.HEIGHT_ONLY_MAX_SHELVES,
                         "fill_basis": fill_basis, "min_cart_fill_pct": min_cart_fill,
                         "cart_height_in": CART_CEILING_IN},

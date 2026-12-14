@@ -323,6 +323,19 @@ CATALOG = [
          label="Two different products may share one shelf", kind="bool", default=True,
          help="Josh 11/25. Two part-filled shelves of different products are combined onto one shelf when "
               "they fit together (shelf height = the taller product). Never more than two products per shelf."),
+    dict(key="family_ceiling_weeks", group="Sell-through gates",
+         label="Most weeks of a plant family a store may hold after delivery (0 = off)", kind="number",
+         default=0, min=0, max=26,
+         help="Jason 12/14: never ship a family to a store that would land over this many weeks of it "
+              "(stock at arrival + this order, at the demand estimate before the holiday lift)."),
+    dict(key="family_floor_weeks", group="Sell-through gates",
+         label="Ship a family only when it is under this many weeks at landing (0 = off)", kind="number",
+         default=0, min=0, max=26,
+         help="Jason's 2027 memo floor (~5 weeks): a store family above it waits."),
+    dict(key="family_ceiling_rate", group="Sell-through gates", label="Rate the family ceiling uses",
+         kind="choice", default="unlifted", choices=["unlifted", "forecast", "pace"],
+         help="unlifted = demand estimate before forward_demand_lift; forecast = the sized rate; "
+              "pace = recent selling (the better of 4 and 13 weeks), no lift or recovery."),
     dict(key="sizing_horizon_weeks", group="Sell-through gates",
          label="Weeks of selling a plant order is sized to cover (refill ceiling)", kind="number",
          default=5, min=3, max=20,
