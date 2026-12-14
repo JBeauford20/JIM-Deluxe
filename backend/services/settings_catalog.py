@@ -121,7 +121,7 @@ CATALOG = [
          help="Josh 12/14 (rule 2): a single-cart store's second cart may be this light; its fullest cart "
               "still meets the normal minimum. 0 = same as the normal minimum."),
     dict(key="store_allowlist", group="Minimum order and carts", label="This week's store list (blank = all stores)",
-         kind="list", default=[],
+         kind="list", default=[], max_items=3000,
          help="Josh 12/14: when set, only these store numbers get routine product this week. Clear it after the run."),
     dict(key="one_cart_cap_hold", group="Minimum order and carts",
          label="Hold single-cart stores to meet the one-cart share", kind="bool", default=True,
@@ -672,7 +672,7 @@ def validate(key: str, value):
             x = x.strip()
             if x and x not in out:
                 out.append(x)
-        if any(len(x) > 80 for x in out) or len(out) > 60:
+        if any(len(x) > 80 for x in out) or len(out) > int(e.get("max_items", 60)):
             raise ValueError(f"{e['label']}: too long")
         return out
     if k in ("grade_int", "grade_pct", "map_int", "map_pct"):
