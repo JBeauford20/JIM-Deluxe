@@ -343,6 +343,33 @@ CATALOG = [
     dict(key="post_delivery_pace_divisor", group="Sell-through gates",
          label="Fresh-shelf bump taken out of sales right after a delivery", kind="number", default=1.37, min=1, max=3,
          help="Sales in the two weeks after a delivery run about 1.37x the store's normal pace."),
+    dict(key="near_out_fill_weeks", group="Minimum order and carts",
+         label="Fill a family that is running out to this many weeks at landing (0 = off)", kind="number", default=0, min=0, max=26,
+         help="Leadership review 12/15: a whole family (9cm, all 12cm, all 17cm) landing under the running-out line "
+              "is sized to this many weeks instead of the delivery-cadence coverage, never past the family ceiling, "
+              "and its store is due this week."),
+    dict(key="full_cart_fill_weeks", group="Minimum order and carts",
+         label="Fill to one full cart: most weeks at landing by family", kind="map_int", default={}, min=1, max=26, allow_blank=True,
+         help="Reply 12/15: when a running-out store's order is under one full cart, the listed families (for example "
+              "9cm: 13) are raised a week at a time up to this many weeks at landing until the cart fills. If it "
+              "still cannot fill, the store is held. Empty = off."),
+    dict(key="sku_max_units_per_store", group="Sell-through gates",
+         label="Most units of a product per store per order", kind="map_int", default={}, min=0, max=5000, allow_blank=True,
+         help="Jason 12/15: at most 63 Bulbasaur (1015519882) per store per order. Keyed by SKU number; applies to "
+              "routine and directed shipments. Empty = off."),
+    dict(key="one_cart_max_share_by_region", group="Minimum order and carts",
+         label="Most single-cart stops by region", kind="map_pct", default={}, min=0, max=1, allow_blank=True,
+         help="Jason 12/15: Western 0.15, Northern 0.20, Southern 0.20. A region not listed uses the single share above."),
+    dict(key="one_cart_cap_basis", group="Minimum order and carts", label="Single-cart share is counted against",
+         kind="choice", default="stops", choices=["stops", "carts"],
+         help="carts (Ryan's cap as written 12/15): single-cart stops as a share of the region's carts. "
+              "stops: as a share of its stops (stricter)."),
+    dict(key="one_cart_cap_exempt_regions", group="Minimum order and carts",
+         label="Regions where a running-out store is exempt from the single-cart share", kind="list", default=[], max_items=5,
+         help="Option pending Ryan (12/15): Northern, Southern. Leave empty unless approved."),
+    dict(key="freight_floor_directed", group="Minimum order and carts",
+         label="Hold a directed shipment when the store's order is under its freight floor", kind="bool", default=False,
+         help="Reviewer 12/15: a single directed shelf shipped at $576 against a $1,170 floor."),
     dict(key="priority_basis", group="Minimum order and carts", label="Which stores are served first",
          kind="choice", default="score", choices=["score", "lost_sales"],
          help="lost_sales (leadership review 12/15): the store that loses the most sales dollars if skipped is "

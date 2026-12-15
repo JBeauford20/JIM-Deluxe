@@ -920,6 +920,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             fam_tray_limit[str(_k).strip()] = max(0, int(float(_v)))
         except (TypeError, ValueError):
             pass
+    # PRODUCT LIMIT PER STORE PER ORDER (Jason 12/15: "at most 63 Bulbasaur per store per order; more
+    # arrives every month"). {sku_id: units}; applies to routine AND directed lines.
+    sku_unit_cap = {}
+    for _k, _v in (S.get("sku_max_units_per_store") or {}).items():
+        try:
+            sku_unit_cap[int(str(_k).strip())] = max(0, int(float(_v)))
+        except (TypeError, ValueError):
+            pass
     # NEW PLACEMENTS (Josh 12/01: "look at what we think they can sell too, not just what they have
     # sold"; accessories, hanging baskets, Climb-itt and dish gardens may go to AA / A / B stores
     # that have not sold them). See the block after the line loop.
@@ -1416,6 +1424,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         _sd = sell_down_wk(l)
         if _sd > cov:
             cov = _sd                                                     # 70-day D-store horizon
+        if l.get("cov_set"):
+            # near-out fill / full-cart fill (leadership review 12/15): a set number of weeks at
+            # landing replaces the cadence coverage, still inside the freshness window
+            cov = min(float(l["cov_set"]), fresh_of.get(l["sku_id"], fresh_days) / 7.0)
         need = max(0.0, l["fc"] * cov - l["projected"])
         cap_note = None
         if l.get("inbound_later") and l.get("stock_at_arrival") is not None:
@@ -1459,6 +1471,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if _ftl is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _ftl):
             l["tray_cap"] = _ftl
             _why = f"{(sku_info.get(l['sku_id']) or {}).get('family')} limit {_ftl} trays per store"
+        _sx = sku_unit_cap.get(l["sku_id"])
+        if _sx is not None and (l["tray_cap"] is None or l["tray_cap"] > _sx // max(1, l["upt"])):
+            l["tray_cap"] = _sx // max(1, l["upt"])
+            _why = f"at most {_sx} units of this product per store per order"
         _fcap = l.get("fam_cap_trays")
         if _fcap is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _fcap):
             l["tray_cap"] = _fcap
@@ -1797,6 +1813,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         l_ = lines[(store_id, sku_id)]
         if _dir:
             l_["directed_trays"], l_["directed_adj"] = _dir[0], _dir[1]
+            _sx = sku_unit_cap.get(sku_id)
+            if _sx is not None and l_["directed_trays"] > _sx // max(1, l_["upt"]):
+                decide("validation", f"Directed shipment cut from {l_['directed_trays']} to "
+                                     f"{_sx // max(1, l_['upt'])} trays: at most {_sx} units of this product per "
+                                     f"store per order", store_id=store_id, sku_id=sku_id, severity="info")
+                l_["directed_trays"] = max(1, _sx // max(1, l_["upt"]))
             if _dir[2]:
                 l_["variety_codes"], l_["variety_name"] = _dir[2], (_dir[3] or "named variety")
             scn_fx[_dir[1]]["lines"] += 1
@@ -2296,8 +2318,52 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _g = DEMAND_GROUP.get(l["sku_id"])
             if _g and not l.get("directed_trays"):
                 _og[(str(l["store_id"]), _g)].append(l)
+        demand_ov["substitute_lines"] = 0
+        _sub_by_group = defaultdict(list)
+        for _sk, _g in DEMAND_GROUP.items():
+            _i = sku_info.get(_sk) or {}
+            if (_sk in plannable and _sk in pack and supply.get(_sk, 0) > 0 and not _i.get("is_holiday")
+                    and (_i.get("ipr_family") or "Unmapped") not in excluded_fams
+                    and (_i.get("ipr_family") or "Unmapped") not in ("Prebuilt Cart", "Unmapped")
+                    and (_i.get("family") or "") != "Holiday"):
+                _sub_by_group[_g].append(_sk)
+        for _g in _sub_by_group:
+            _sub_by_group[_g].sort(key=lambda x: (-supply.get(x, 0), x))
         for _k, _ov in DEMAND_OVERRIDE.items():
             ls = _og.get(_k)
+            if not ls and _ov["demand"] > 0 and _sub_by_group.get(_k[1]):
+                # no line: the store never sold a product of this group. Offer the group's product
+                # with the most stock at the DC (reviewer 12/15: "offer a substitute, not no line").
+                _st = next((x for x in stores if str(x) == _k[0]), None)
+                _s = stores.get(_st) or {}
+                for _sk in _sub_by_group[_k[1]]:
+                    _i = sku_info[_sk]
+                    _fam = _i.get("ipr_family") or "Unmapped"
+                    _rule, _asst = store_rule.get(_st), _s.get("approved_assortment")
+                    if (_st is None or (_st, _sk) in lines
+                            or (isinstance(_asst, (list, tuple)) and _asst and _fam not in _asst)
+                            or (_rule and not store_rules.sku_allowed(_rule, _i, directed=False)[0])):
+                        continue
+                    _p, _psrc = price(_sk)
+                    nl = dict(
+                        store_id=_st, sku_id=_sk, family=_fam, fc=_ov["demand"],
+                        method=f"substitute: no product of {_k[1]} has sold here; group demand from the review file",
+                        r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="review file",
+                        oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=_ov["stock"], cover_days=0.0,
+                        risk="Unknown", need=0.0, upt=int(pack[_sk].get("units_per_tray") or 1), trays=0, cap_note=None,
+                        price=_p, price_src=_psrc, last_del=(dels.get((_st, _sk)) or {}).get("last_del"), sales13=0.0,
+                        cohort=0.0, stock_at_arrival=None, inbound_later=[], lost_before_arrival=0.0, old_projected=0.0,
+                        plannable=True, oh_conflict=None, fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None),
+                        accessory=is_accessory(_sk), acc_hist=True, best_lot=None, demand_estimate=None,
+                        stockout_recovery=None, substitute_line=True, fc_engine=0.0, pace_ov=_ov["pace"],
+                        ov_group=_k[1])
+                    lines[(_st, _sk)] = nl
+                    size_line(nl)
+                    demand_ov["substitute_lines"] += 1
+                    break
+                else:
+                    demand_ov["groups_without_lines"] += 1
+                continue
             if not ls:
                 demand_ov["groups_without_lines"] += 1 if _ov["demand"] > 0 else 0
                 continue
@@ -2309,11 +2375,15 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 l["fc"] = _ov["demand"] * _sh
                 l["projected"] = _ov["stock"] * ((max(0.0, l.get("projected") or 0.0) / _p) if _p > 0 else _sh)
                 l["pace_ov"] = _ov["pace"] * _sh
+                l["ov_group"] = _k[1]                # ceiling and hold are judged on the review file's group
+                if l.get("conf") == "UNUSABLE":      # stock at landing comes from the review file
+                    l["conf_engine"], l["conf"] = "UNUSABLE", "LOW"
                 size_line(l)
             demand_ov["groups"] += 1
             demand_ov["lines"] += len(ls)
         log(f"PREVIEW what-if: demand and stock at landing replaced for {demand_ov['groups']:,} store x product "
-            f"groups ({demand_ov['lines']:,} lines); {demand_ov['groups_without_lines']:,} groups with demand have no line")
+            f"groups ({demand_ov['lines']:,} lines); {demand_ov['substitute_lines']:,} substitute lines added; "
+            f"{demand_ov['groups_without_lines']:,} groups with demand have no line")
 
     # ══ 5. FAMILY GRADES + MATURE-DELIVERY CONVERSION GATES (§6, §11, §24) ═══
     fam_vel, fam_sales, fam_cohort = defaultdict(float), defaultdict(float), defaultdict(float)
@@ -2425,18 +2495,29 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         for l in lines.values():
             if (l["plannable"] and not l.get("directed_trays") and not l.get("accessory")
                     and l["family"] not in H2O_TERR_FAMILIES and (l.get("fc") or 0) > 0):
-                _grp[(l["store_id"], l["family"])].append(l)
-        for (_st, _fam), ls in _grp.items():
+                _grp[(l["store_id"], l.get("ov_group") or l["family"])].append(l)
+        def _crate(l):
             if _basis == "pace":          # recent selling only: the better of 4 and 13 weeks, no lift
-                rate = {id(l): max(float(l.get("r4") or 0), float(l.get("r13") or 0)) for l in ls}
-            else:
-                rate = {id(l): (l["fc"] / _lift if _basis == "unlifted" and _lift > 0 else l["fc"]) for l in ls}
+                return max(float(l.get("r4") or 0), float(l.get("r13") or 0))
+            return l["fc"] / _lift if _basis == "unlifted" and _lift > 0 else l["fc"]
+        # stock and selling of the family's products that are NOT in this week's availability count
+        # too (12/15: a store holding 25 of one Collector was sent another Collector)
+        _off = defaultdict(lambda: [0.0, 0.0])
+        for l in lines.values():
+            if (not l["plannable"] and not l.get("accessory") and l["family"] not in H2O_TERR_FAMILIES
+                    and (l.get("fc") or 0) > 0):
+                _o = _off[(l["store_id"], l.get("ov_group") or l["family"])]
+                _o[0] += _crate(l)
+                _o[1] += max(0.0, l.get("projected") or 0.0)
+        for (_st, _fam), ls in _grp.items():
+            rate = {id(l): _crate(l) for l in ls}
             r_tot = sum(rate.values())
             stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
             if r_tot <= 0:
                 continue
-            closed = fam_floor_wk > 0 and stock / r_tot >= fam_floor_wk
-            room = 0.0 if closed else max(0.0, fam_ceiling_wk * r_tot - stock)
+            _xr, _xs = _off.get((_st, _fam), (0.0, 0.0))
+            closed = fam_floor_wk > 0 and (stock + _xs) / (r_tot + _xr) >= fam_floor_wk
+            room = 0.0 if closed else max(0.0, fam_ceiling_wk * (r_tot + _xr) - (stock + _xs))
             before = sum(l["trays"] for l in ls)
             for l in ls:
                 l["fam_cap_trays"] = int(math.floor(room * rate[id(l)] / r_tot / max(1, l["upt"]) + 0.5))
@@ -2464,9 +2545,15 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                "trays_cut": 0, "by_family": {}}
     if rd_hold_wk > 0:
         _grp = defaultdict(list)
+        _off = defaultdict(lambda: [0.0, 0.0])      # the family's products not in this availability
         for l in lines.values():
             if l["plannable"] and not l.get("directed_trays") and not l.get("accessory"):
                 _grp[(l["store_id"], l["family"])].append(l)
+            elif not l["plannable"] and not l.get("accessory"):
+                _o = _off[(l["store_id"], l["family"])]
+                _o[0] += (l["pace_ov"] if l.get("pace_ov") is not None else
+                          max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump))
+                _o[1] += max(0.0, l.get("projected") or 0.0)
         _rd_st, _rd_fam = set(), defaultdict(int)
         for (_st, _fam), ls in _grp.items():
             _ld = fam_lastdel[(_st, _fam)]
@@ -2476,6 +2563,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             pace = sum(l["pace_ov"] if l.get("pace_ov") is not None else
                        max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump) for l in ls)
             stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
+            pace, stock = pace + _off[(_st, _fam)][0], stock + _off[(_st, _fam)][1]
             if stock <= 0 or (pace > 0 and stock / pace < rd_hold_wk):
                 continue
             _wk = "no sales" if pace <= 0 else f"{stock / pace:.1f} weeks"
@@ -2497,6 +2585,103 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         log(f"Recent-delivery hold ({rd_hold_wk:g}+ weeks at actual pace, delivery within {rd_days} days or on "
             f"the road): {rd_hold['families_held']:,} store families at {rd_hold['stores']:,} stores held, "
             f"{rd_hold['trays_cut']:,} trays cut")
+
+    # NEAR-OUT FILL and FULL-CART FILL (leadership review 12/15, reply 12/15). near_out_fill_weeks > 0:
+    # a whole family (9cm / all 12cm / all 17cm) landing under near_out_weeks of supply is sized to
+    # that many weeks at landing instead of the cadence coverage, never past the family ceiling, and
+    # its store is due this week. full_cart_fill_weeks {family: weeks}: when such a store's order is
+    # still under one full cart, the listed families are raised a week at a time, up to that many
+    # weeks at landing, until the cart fills; if it cannot fill, everything is put back and the
+    # minimum-order rule holds the store.
+    no_fill_wk = float(S.get("near_out_fill_weeks", 0) or 0)
+    fcf = {}
+    for _k, _v in (S.get("full_cart_fill_weeks") or {}).items():
+        try:
+            fcf[str(_k).strip()] = float(_v)
+        except (TypeError, ValueError):
+            pass
+    near_fill = {"weeks": no_fill_wk, "store_families": 0, "stores": 0, "made_due": 0, "full_cart_weeks": fcf,
+                 "full_cart_tried": 0, "full_cart_stores": 0, "full_cart_units_added": 0}
+    if no_fill_wk > 0:
+        _no_line = float(S.get("near_out_weeks", 3) or 3)
+
+        def _root(f):
+            r = str(f).split(" ")[0]
+            return r if r in ("9cm", "12cm", "17cm") else str(f)
+
+        def _fillable(l):
+            return (l["plannable"] and not l.get("directed_trays") and not l.get("accessory") and not l.get("rd_hold")
+                    and l["family"] not in H2O_TERR_FAMILIES and (l.get("fc") or 0) > 0)
+        _fd, _fs = defaultdict(float), defaultdict(float)
+        for l in lines.values():
+            if not l.get("accessory") and (l.get("fc") or 0) > 0:
+                _k = (l["store_id"], _root(l["family"]))
+                _fd[_k] += l["fc"]
+                _fs[_k] += max(0.0, l.get("projected") or 0.0)
+        _near = {k for k, d in _fd.items() if _fs[k] / d < _no_line}
+        _near_st = set()
+        for l in lines.values():
+            if _fillable(l) and (l["store_id"], _root(l["family"])) in _near:
+                l["cov_set"] = no_fill_wk
+                size_line(l)
+                _near_st.add(l["store_id"])
+        near_fill["store_families"], near_fill["stores"] = len(_near), len(_near_st)
+        for st_id in sorted(_near_st):
+            _d = store_due.get(st_id)
+            if not _d or not _d[0]:
+                cg, cw = store_cadence(st_id)
+                store_due[st_id] = (True, cg, cw, due_status(store_last_del.get(st_id), arrival_of(st_id), cw, True)[1])
+                near_fill["made_due"] += 1
+        if fcf and min_full_carts > 0:
+            for st_id in sorted(_near_st):
+                ls = by_store.get(st_id) or []
+                _se = shelf_equiv(ls)
+                if _se <= 0 or _se >= fill_target:
+                    continue
+                cand = defaultdict(list)
+                for l in ls:
+                    _w = fcf.get(_root(l["family"]), fcf.get(l["family"]))
+                    if _w and _fillable(l):
+                        cand[l["family"]].append((l, _w))
+                if not cand:
+                    continue
+                near_fill["full_cart_tried"] += 1
+                _snap = [(l, l.get("cov_set"), l.get("fam_cap_trays"), l.get("fam_cap_why")) for g in cand.values() for l, _w in g]
+                _u0 = sum(l["trays"] * l["upt"] for l in ls)
+                _w = int(no_fill_wk)
+                _wmax = int(max(w for g in cand.values() for _l, w in g))
+                while _w < _wmax and shelf_equiv(ls) < fill_target:
+                    _w += 1
+                    for _fam, g in cand.items():
+                        _wf = min(float(_w), g[0][1])
+                        r_tot = sum(l["fc"] for l, _x in g)
+                        stock = sum(max(0.0, l.get("projected") or 0.0) for l, _x in g)
+                        room = max(0.0, _wf * r_tot - stock)
+                        for l, _x in g:
+                            if (l.get("cov_set") or 0) >= _wf and l.get("full_cart_fill"):
+                                continue
+                            l["cov_set"] = max(_wf, 0.0)
+                            l["fam_cap_trays"] = int(math.floor(room * l["fc"] / r_tot / max(1, l["upt"]) + 0.5))
+                            l["fam_cap_why"] = (f"full-cart fill: {_fam} at this store would land over {_wf:g} weeks "
+                                                f"of supply")
+                            l["full_cart_fill"] = _wf
+                            size_line(l)
+                if shelf_equiv(ls) >= fill_target:
+                    near_fill["full_cart_stores"] += 1
+                    near_fill["full_cart_units_added"] += sum(l["trays"] * l["upt"] for l in ls) - _u0
+                else:
+                    for l, _c, _f, _y in _snap:
+                        for _key, _val in (("cov_set", _c), ("fam_cap_trays", _f), ("fam_cap_why", _y)):
+                            if _val is None:
+                                l.pop(_key, None)
+                            else:
+                                l[_key] = _val
+                        l.pop("full_cart_fill", None)
+                        size_line(l)
+        log(f"Near-out fill to {no_fill_wk:g} weeks: {near_fill['store_families']:,} store families at "
+            f"{near_fill['stores']:,} stores ({near_fill['made_due']:,} made due) · full-cart fill {fcf or 'off'}: "
+            f"{near_fill['full_cart_stores']:,} of {near_fill['full_cart_tried']:,} stores under one cart filled "
+            f"(+{near_fill['full_cart_units_added']:,}u)")
 
     service = {}            # (store, family) -> (status, conversion, confidence)
     for k in fam_vel:
@@ -4134,9 +4319,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         rate = store_frt.get(str(store_id)) or fr_lane.get((stores.get(store_id) or {}).get("region")) or cart_cost
         return rate + fr_extra * max(0, n - 1)
 
+    # freight_floor_directed: an approved directed shipment is also held when its store's whole order
+    # is under the freight floor (reviewer 12/15: 1903 shipped one shelf worth $576)
+    fr_directed = str(S.get("freight_floor_directed", False)).lower() in ("true", "1", "yes")
+
     def under_freight_floor(store_id, o):
         n = len(o["carts"])
-        if fr_pct <= 0 or not n or store_id in directed_stores:
+        if fr_pct <= 0 or not n or (store_id in directed_stores and not fr_directed):
             return False
         return sum(c["wholesale_value"] for c in o["carts"]) < order_freight(store_id, n) / fr_pct
     for store_id in sorted(orders):
@@ -4147,7 +4336,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             continue
         n_full = sum(1 for c in o["carts"] if c["phys_full"])
         _uf = under_freight_floor(store_id, o)
-        if (n_full >= min_full_carts and not _uf) or store_id in directed_stores:
+        if (n_full >= min_full_carts and not _uf) or (store_id in directed_stores and not _uf):
             # Cart completion judged this store short and handed its trays back to the pool
             # (alloc_in_pool), but the real pack fills a cart, so it ships: take its trays back
             # out of the pool. If another store drew some of them meanwhile, the line keeps only
@@ -4170,8 +4359,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     _pack_store(store_id, [l for l in o["lines"] if l.get("alloc_trays", 0) > 0])
                     o = orders[store_id]
                     _uf = under_freight_floor(store_id, o)
-                    if ((_uf or (min_full_carts > 0 and not any(c["phys_full"] for c in o["carts"])))
-                            and store_id not in directed_stores):
+                    if _uf or (min_full_carts > 0 and not any(c["phys_full"] for c in o["carts"])
+                               and store_id not in directed_stores):
                         pass                 # falls through to the push below with its reduced order
                     else:
                         continue
@@ -5951,9 +6140,34 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             one_cap["enabled"] = True
             _GR1 = {g: i for i, g in enumerate(["D", "C-", "C", "C+", "B", "A", "AA"])}
 
+            # Jason 12/15: the share is set by region (West 15%, North and South 20%) and counted
+            # against the region's CARTS (one_cart_cap_basis "carts"; "stops" = the earlier count).
+            # one_cart_cap_exempt_regions (option, pending Ryan): a near-out store in a listed region
+            # is not counted as a single-cart stop and is never held by this rule.
+            _reg_share = {}
+            for _k, _v in (S.get("one_cart_max_share_by_region") or {}).items():
+                try:
+                    _reg_share[str(_k).strip()] = float(_v)
+                except (TypeError, ValueError):
+                    pass
+            _cap_carts = str(S.get("one_cart_cap_basis", "stops") or "stops").strip().lower() == "carts"
+            _exempt_reg = {str(x).strip() for x in (S.get("one_cart_cap_exempt_regions") or []) if str(x).strip()}
+            one_cap.update(by_region_share=_reg_share, basis="carts" if _cap_carts else "stops",
+                           exempt_regions=sorted(_exempt_reg))
+
+            def _reg1(st_):
+                return ((stores.get(st_) or {}).get("region") or "?") if _reg_share else None
+
+            def _share1(reg_):
+                return _reg_share.get(reg_, one_cap["max_share"])
+
+            def _exempt1(st_):
+                return (bool(_exempt_reg) and (stores.get(st_) or {}).get("region") in _exempt_reg
+                        and store_lost.get(st_, 0) > 0)
+
             def _single1(st_):
                 o_ = orders.get(st_)
-                return (bool(o_) and len(o_["carts"]) == 1
+                return (bool(o_) and len(o_["carts"]) == 1 and not _exempt1(st_)
                         and all(_is_routine(l) for l in o_["lines"] if l.get("alloc_trays", 0) > 0))
 
             def _singles1():
@@ -5962,8 +6176,22 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             def _stops1():
                 return sum(1 for o_ in orders.values() if o_["carts"])
 
+            def _base1(reg_):
+                return sum((len(o_["carts"]) if _cap_carts else 1) for s_, o_ in orders.items()
+                           if o_["carts"] and _reg1(s_) == reg_)
+
+            def _over_regs1(extra=None):
+                n_ = Counter(_reg1(s_) for s_ in _singles1())
+                for s_, o_ in orders.items():        # "every one-cart drop counts": a directed-only
+                    if len(o_["carts"]) == 1 and not _single1(s_) and not _exempt1(s_):   # one-cart stop is
+                        n_[_reg1(s_)] += 1           # counted against the share, though never held
+                if extra is not None:
+                    n_[extra] += 1
+                return {r_ for r_, c_ in n_.items()
+                        if c_ > _share1(r_) * (_base1(r_) + (1 if extra == r_ else 0)) + 1e-9}
+
             def _over1():
-                return len(_singles1()) > one_cap["max_share"] * _stops1() + 1e-9
+                return bool(_over_regs1())
 
             def _wh1(st_):
                 o_ = orders.get(st_)
@@ -6030,7 +6258,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                             one_cap["deepened"] += 1
                             changed = True
                     while _hold1 and _over1():
-                        singles = sorted(_singles1(), key=lambda x: (_GR1.get(store_cadence(x)[0], 0), _wh1(x), x))
+                        _ov1 = _over_regs1()
+                        singles = sorted([x for x in _singles1() if _reg1(x) in _ov1],
+                                         key=lambda x: (_GR1.get(store_cadence(x)[0], 0), _wh1(x), x))
                         if not singles:
                             break
                         st_id = singles[0]
@@ -6080,8 +6310,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 one_cap["readmitted_single"] = 0
                 for st_id in sorted([x for x in _held1 if not (orders.get(x) or {}).get("carts")],
                                     key=lambda x: (-_store_prio(x), x)):
-                    if len(_singles1()) + 1 > one_cap["max_share"] * (_stops1() + 1) + 1e-9:
-                        break
+                    if _reg1(st_id) in _over_regs1(extra=_reg1(st_id)):
+                        continue
                     if (stores.get(st_id) or {}).get("capacity_carts"):
                         continue
                     _ids = set()
@@ -6102,6 +6332,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 one_cap["held_by_grade"] = dict(Counter(v[2] for v in _held1.values()))
             one_cap["wholesale_added"] = round(one_cap["wholesale_added"], 2)
             one_cap["singles_after"], one_cap["stops_after"] = len(_singles1()), _stops1()
+            one_cap["exempt_single_stops"] = sum(1 for s_, o_ in orders.items() if len(o_["carts"]) == 1 and _exempt1(s_))
+            _rs = Counter(_reg1(s_) for s_ in _singles1())
+            one_cap["by_region"] = {str(r_): {"singles": _rs.get(r_, 0), "base": _base1(r_), "share": _share1(r_)}
+                                    for r_ in sorted({_reg1(s_) for s_, o_ in orders.items() if o_["carts"]}, key=str)}
             one_cap["second_cart_min_fill"] = second_min_fill
             one_cap["stores_with_light_second_cart"] = len(_light2)
             log(f"One-cart cap {one_cap['max_share']:.0%}: single-cart stops {one_cap['singles_before']:,}/"
@@ -7433,7 +7667,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "cart_max": cart_max,
         "one_cart_cap": one_cap,
         "family_ceiling": fam_ceil,
-        "recent_delivery_hold": rd_hold,
+        "recent_delivery_hold": rd_hold, "near_out_fill": near_fill,
         "demand_override": demand_ov,
         "lost_sales_rank": lost_rank,
         "freight_floor": {**fr_stats, "held_wholesale": round(fr_stats["held_wholesale"], 2)},
