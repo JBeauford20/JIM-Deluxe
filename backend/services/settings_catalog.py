@@ -61,7 +61,7 @@ CATALOG = [
                         "slider": "In-stock pace x the lift slider for the region and product group"},
          help="Leadership proposal 12/15: one number drives the order. Slider = units per week in the weeks "
               "the group was in stock at the store, times the lift set for its region and group."),
-    dict(key="lift_sliders", group="Demand and goal", label="Lift sliders (region|group: multiple)", kind="map_pct", min=0.5, max=3, allow_blank=True,
+    dict(key="lift_sliders", group="Demand and goal", label="Lift sliders (region|group: multiple)", kind="map_pct", min=0.5, max=5, allow_blank=True,
          default={}, help="Only used when demand comes from the sliders. Blank = last January's in-stock lift. "
                           "Range 0.5 to 3.0 (H2O at most 2.0)."),
     dict(key="instock_pace_fallback", group="Demand and goal", kind="bool", default=True,
