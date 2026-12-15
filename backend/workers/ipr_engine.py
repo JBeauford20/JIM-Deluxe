@@ -104,6 +104,7 @@ DEFAULT_CADENCE_BUFFER_WEEKS = 1
 SETTINGS_OVERRIDE = {}           # preview-only what-if overrides of ipr_settings (scenario analysis)
 STORE_OVERRIDES = {}             # preview-only {store_id: {col: value}} (e.g. a store master not yet loaded)
 AVAIL_MOVES = []                 # preview-only availability what-ifs; never written
+STORE_FREIGHT = {}               # preview-only {store_id: freight $ for the first cart} (carrier table not loaded yet)
 SCENARIO_OVERRIDES = []          # preview-only extra directives (what-if / tests); never written
 DIRECTED_MAX_SHELVES = 10        # ceiling on one directed shipment per store (setting directed_max_shelves)
 # Weekly DTS feeds repeat delivery rows from other weeks (25.5K duplicate units found 2026-11-20;
@@ -1459,8 +1460,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         _fcap = l.get("fam_cap_trays")
         if _fcap is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _fcap):
             l["tray_cap"] = _fcap
-            _why = (f"family ceiling: {l['family']} at this store would land over "
-                    f"{fam_ceiling_wk:g} weeks of supply")
+            _why = l.get("fam_cap_why") or (f"family ceiling: {l['family']} at this store would land over "
+                                            f"{fam_ceiling_wk:g} weeks of supply")
         if l["tray_cap"] is not None and trays > l["tray_cap"]:
             l["trays_before_tray_cap"] = trays
             trays = l["tray_cap"]
@@ -2421,6 +2422,51 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             f"{fam_ceil['families_capped']:,} store families cut by {fam_ceil['trays_cut']:,} trays, "
             f"{fam_ceil['families_closed']:,} closed at the floor")
 
+    # RECENT-DELIVERY HOLD (leadership review of Week 52, 12/15: "don't overload stores"). A store
+    # family that got a delivery in the last recent_delivery_days, or has product on the road, is
+    # judged on what it is ACTUALLY selling: the larger of its 4-week rate and its 2-week rate
+    # divided by the fresh-shelf bump. If its stock at landing covers recent_delivery_hold_weeks
+    # or more at that pace it gets nothing this week; no forecast or lift overrides this. 0 = off.
+    rd_hold_wk = float(S.get("recent_delivery_hold_weeks", 0) or 0)
+    rd_days = int(float(S.get("recent_delivery_days", 14) or 14))
+    rd_bump = float(S.get("post_delivery_pace_divisor", 1.37) or 1.37)
+    rd_hold = {"weeks": rd_hold_wk, "days": rd_days, "families_held": 0, "stores": 0, "lines_held": 0,
+               "trays_cut": 0, "by_family": {}}
+    if rd_hold_wk > 0:
+        _grp = defaultdict(list)
+        for l in lines.values():
+            if l["plannable"] and not l.get("directed_trays") and not l.get("accessory"):
+                _grp[(l["store_id"], l["family"])].append(l)
+        _rd_st, _rd_fam = set(), defaultdict(int)
+        for (_st, _fam), ls in _grp.items():
+            _ld = fam_lastdel[(_st, _fam)]
+            recent = (_ld is not None and (anchor - _ld).days <= rd_days) or any((l.get("inbound") or 0) > 0 for l in ls)
+            if not recent:
+                continue
+            pace = sum(max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump) for l in ls)
+            stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
+            if stock <= 0 or (pace > 0 and stock / pace < rd_hold_wk):
+                continue
+            _wk = "no sales" if pace <= 0 else f"{stock / pace:.1f} weeks"
+            before = sum(l["trays"] for l in ls)
+            for l in ls:
+                l["fam_cap_trays"] = 0
+                l["fam_cap_why"] = (f"recent-delivery hold: {_fam} lands with {stock:,.0f}u = {_wk} at its actual "
+                                    f"pace of {pace:.1f}/wk (limit {rd_hold_wk:g} weeks)")
+                l["rd_hold"] = True
+                size_line(l)
+            cut = before - sum(l["trays"] for l in ls)
+            rd_hold["families_held"] += 1
+            rd_hold["lines_held"] += len(ls)
+            rd_hold["trays_cut"] += cut
+            _rd_st.add(_st)
+            _rd_fam[_fam] += 1
+        rd_hold["stores"] = len(_rd_st)
+        rd_hold["by_family"] = dict(_rd_fam)
+        log(f"Recent-delivery hold ({rd_hold_wk:g}+ weeks at actual pace, delivery within {rd_days} days or on "
+            f"the road): {rd_hold['families_held']:,} store families at {rd_hold['stores']:,} stores held, "
+            f"{rd_hold['trays_cut']:,} trays cut")
+
     service = {}            # (store, family) -> (status, conversion, confidence)
     for k in fam_vel:
         store_id, f = k
@@ -2713,17 +2759,47 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         store_max_fc = defaultdict(float)
         for l in ship.values():
             store_max_fc[l["store_id"]] = max(store_max_fc[l["store_id"]], l["fc"])
+    # LOST-SALES RANKING (leadership review 12/15): priority_basis "lost_sales" serves the store that
+    # loses the most sales dollars if it is skipped, whatever its grade. Per store, summed over its
+    # families: weekly $ demand x max(0, near_out_weeks - weeks of supply at landing). A store held in
+    # earlier weeks moves up 10% per week held. "score" = the weighted score with the grade boost.
+    prio_basis = str(S.get("priority_basis", "score") or "score").strip().lower()
+    near_out_wk = float(S.get("near_out_weeks", 3) or 3)
+    store_lost, lost_rank = defaultdict(float), {"basis": prio_basis, "near_out_weeks": near_out_wk}
+    if prio_basis == "lost_sales":
+        _fd, _fs, _fv = defaultdict(float), defaultdict(float), defaultdict(float)
+        for l in lines.values():
+            if not l.get("accessory") and (l.get("fc") or 0) > 0:
+                _k = (l["store_id"], l["family"])
+                _fd[_k] += l["fc"]
+                _fs[_k] += max(0.0, l.get("projected") or 0.0)
+                _fv[_k] += l["fc"] * usd(l)
+        for _k, _d in _fd.items():
+            store_lost[_k[0]] += _fv[_k] * max(0.0, near_out_wk - _fs[_k] / _d)
+        _lost_max = max(store_lost.values(), default=0.0) or 1.0
+        lost_rank.update(stores_losing=sum(1 for v in store_lost.values() if v > 0),
+                         lost_usd=round(sum(store_lost.values()), 2),
+                         top=[{"store_id": s_, "lost_usd": round(v, 2)} for s_, v in
+                              sorted(store_lost.items(), key=lambda kv: (-kv[1], str(kv[0])))[:25]])
+        log(f"Lost-sales ranking: {lost_rank['stores_losing']:,} stores lose sales if skipped "
+            f"(${lost_rank['lost_usd']:,.0f} over {near_out_wk:g} weeks); the largest loss is served first")
     for k, l in ship.items():
         conv01 = 0.5 if l["conversion"] is None else min(1.0, l["conversion"])
         l["priority"] = (sp_w["incremental_sales"] * inc[k] + sp_w["family_velocity"] * fv[k]
                          + sp_w["mature_delivery_sales"] * conv01 + sp_w["stockout_risk"] * RISK_SCORE[l["risk"]]
                          + sp_w["seasonal"] * 0.0 + sp_w["recency"] * rec[k])
-        l["priority"] += grade_boost.get((stores.get(l["store_id"]) or {}).get("volume_code"), 0.0)
+        if prio_basis == "lost_sales":
+            l["lost_usd_store"] = round(store_lost.get(l["store_id"], 0.0), 2)
+            l["priority"] = (2.0 * (store_lost.get(l["store_id"], 0.0) / _lost_max)
+                             * (1.0 + 0.1 * push_streak.get(l["store_id"], 0)) + 0.01 * l["priority"])
+        else:
+            l["priority"] += grade_boost.get((stores.get(l["store_id"]) or {}).get("volume_code"), 0.0)
         if l.get("directed_trays"):
             l["priority"] += 10.0            # filled before routine need when supply is short
         elif l["store_id"] in focus_stores:
             l["priority"] += 5.0             # merchant focus stores are served before other routine need
-        elif _first_access and (stores.get(l["store_id"]) or {}).get("volume_code") in _first_access:
+        elif (prio_basis != "lost_sales" and _first_access
+              and (stores.get(l["store_id"]) or {}).get("volume_code") in _first_access):
             # Jason 12/02: grades held to the cart minimum get first access to stock, before
             # optional volume at the other grades (AA, then A, then B)
             l["priority"] += 3.0 + _first_access[(stores.get(l["store_id"]) or {}).get("volume_code")]
@@ -4003,12 +4079,43 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # coverage pinned at the freshness / sell-through cap and will likely never fill a cart — a
     # de-facto service stop. Surface it for DSM review instead of looping silently.
     min_push_review = int(S.get("min_cart_review_after_pushes", 4) or 4)
+    # FREIGHT FLOOR BY STORE (leadership review 12/15): an order's freight may not exceed
+    # freight_floor_pct of what it ships. Freight = the store's own cost for the first cart (carrier
+    # table store_freight_rates, else its region's rate) + freight_extra_cart_cost per extra cart.
+    # An order under freight / pct is held like an order under the one-cart minimum: stock back to
+    # the pool, need recalculated next week, priority up each week held. 0 = off.
+    fr_pct = float(S.get("freight_floor_pct", 0) or 0)
+    fr_extra = float(S.get("freight_extra_cart_cost", 150) or 150)
+    fr_lane = {**{"Northern": 176.0, "Southern": 182.0, "Western": 267.0},
+               **{str(k): float(v) for k, v in (S.get("freight_lane_rates") or {}).items()}}
+    store_frt = {}
+    cur.execute("SELECT to_regclass('public.store_freight_rates') IS NOT NULL AS ok")
+    if cur.fetchone()["ok"]:
+        cur.execute("SELECT store_id, freight_per_cart FROM store_freight_rates WHERE freight_per_cart > 0")
+        store_frt = {str(r["store_id"]): float(r["freight_per_cart"]) for r in cur.fetchall()}
+    if preview:
+        store_frt.update({str(k): float(v) for k, v in STORE_FREIGHT.items()})
+    fr_stats = {"pct": fr_pct, "extra_cart_cost": fr_extra, "stores_with_own_rate": len(store_frt),
+                "held_stores": 0, "held_units": 0, "held_wholesale": 0.0}
+
+    def order_freight(store_id, n):
+        rate = store_frt.get(str(store_id)) or fr_lane.get((stores.get(store_id) or {}).get("region")) or cart_cost
+        return rate + fr_extra * max(0, n - 1)
+
+    def under_freight_floor(store_id, o):
+        n = len(o["carts"])
+        if fr_pct <= 0 or not n or store_id in directed_stores:
+            return False
+        return sum(c["wholesale_value"] for c in o["carts"]) < order_freight(store_id, n) / fr_pct
     for store_id in sorted(orders):
-        if min_full_carts <= 0:
+        if min_full_carts <= 0 and fr_pct <= 0:
             break
         o = orders[store_id]
+        if not o["carts"]:
+            continue
         n_full = sum(1 for c in o["carts"] if c["phys_full"])
-        if n_full >= min_full_carts or store_id in directed_stores:
+        _uf = under_freight_floor(store_id, o)
+        if (n_full >= min_full_carts and not _uf) or store_id in directed_stores:
             # Cart completion judged this store short and handed its trays back to the pool
             # (alloc_in_pool), but the real pack fills a cart, so it ships: take its trays back
             # out of the pool. If another store drew some of them meanwhile, the line keeps only
@@ -4030,7 +4137,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if _cut:
                     _pack_store(store_id, [l for l in o["lines"] if l.get("alloc_trays", 0) > 0])
                     o = orders[store_id]
-                    if not any(c["phys_full"] for c in o["carts"]) and store_id not in directed_stores:
+                    _uf = under_freight_floor(store_id, o)
+                    if ((_uf or (min_full_carts > 0 and not any(c["phys_full"] for c in o["carts"])))
+                            and store_id not in directed_stores):
                         pass                 # falls through to the push below with its reduced order
                     else:
                         continue
@@ -4043,15 +4152,23 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         lost = sum(min(l["fc"], max(0.0, l["fc"] - l["projected"])) * usd(l) for l in o["lines"])
         shelves = sum(c["shelves_used"] for c in o["carts"])
         streak = push_streak.get(store_id, 0)
+        if _uf:
+            _fr = order_freight(store_id, len(o["carts"]))
+            fr_stats["held_stores"] += 1
+            fr_stats["held_units"] += units
+            fr_stats["held_wholesale"] += W
+        _below = (f"under its freight floor: freight ${_fr:,.0f} is {_fr / W:.0%} of the order, limit {fr_pct:.0%} "
+                  f"(needs ${_fr / fr_pct:,.0f})" if _uf and W else "below the one-full-CC-cart minimum")
         decide("pushed_min_cart",
                f"Order PUSHED to next week: {shelves} shelf(s) on {len(o['carts'])} cart(s), "
-               f"{n_full} full — below the one-full-CC-cart minimum (${W:,.0f} wholesale, {units:,}u; "
+               f"{n_full} full — {_below} (${W:,.0f} wholesale, {units:,}u; "
                f"one-week sales at risk ${lost:,.0f}). Need recalculated next week with "
                f"{streak + 1} extra coverage week(s); no qualified gap-fill product could complete "
                f"a cart inside the store's weeks-of-supply limit (leadership decision 2026-11-20)",
                store_id=store_id, severity="warning" if streak >= 2 else "info", action="push",
                order_wholesale=round(W, 2), carts=len(o["carts"]), shelves=shelves, full_carts=n_full,
-               units=units, lost_sales_one_week=round(lost, 2), consecutive_pushes=streak + 1)
+               units=units, lost_sales_one_week=round(lost, 2), consecutive_pushes=streak + 1,
+               freight_floor=bool(_uf))
         pushed["stores"] += 1
         pushed["carts"] += len(o["carts"])
         pushed["units"] += units
@@ -7284,6 +7401,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "cart_max": cart_max,
         "one_cart_cap": one_cap,
         "family_ceiling": fam_ceil,
+        "recent_delivery_hold": rd_hold,
+        "lost_sales_rank": lost_rank,
+        "freight_floor": {**fr_stats, "held_wholesale": round(fr_stats["held_wholesale"], 2)},
         "shelf_rules": {"count_cap": shelf_count_cap, "max_shelves_without_count_cap": SK.HEIGHT_ONLY_MAX_SHELVES,
                         "fill_basis": fill_basis, "min_cart_fill_pct": min_cart_fill,
                         "cart_height_in": CART_CEILING_IN},
