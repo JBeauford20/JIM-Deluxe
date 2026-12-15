@@ -337,6 +337,11 @@ CATALOG = [
          default=0, min=0, max=52,
          help="Leadership review 12/15: a store family that just got a delivery, or has product on the road, "
               "and still holds this many weeks at its actual sales pace when the order lands gets nothing this week."),
+    dict(key="recent_delivery_hold_rate", group="Sell-through gates",
+         label="Recent-delivery hold: selling rate it is measured at", kind="choice",
+         choices=["pace", "forecast"], default="pace",
+         help="pace = what the family is actually selling now; forecast = the demand the order is sized to "
+              "(includes any seasonal lift), so a store is not held on today's slower pace."),
     dict(key="recent_delivery_days", group="Sell-through gates",
          label="Recent-delivery hold: days a delivery counts as recent", kind="number", default=14, min=1, max=60,
          help="A family delivered within this many days of the latest sales day is judged on actual pace."),

@@ -2558,6 +2558,29 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     rd_bump = float(S.get("post_delivery_pace_divisor", 1.37) or 1.37)
     rd_hold = {"weeks": rd_hold_wk, "days": rd_days, "families_held": 0, "stores": 0, "lines_held": 0,
                "trays_cut": 0, "by_family": {}}
+    # recent_delivery_hold_rate: "pace" (default) = actual selling; "forecast" = the sized demand rate,
+    # so an order landing in a busier season is not held on today's slower pace (review 12/15).
+    rd_basis = str(S.get("recent_delivery_hold_rate", "pace") or "pace").lower()
+    rd_hold["rate"] = rd_basis
+    # recent_delivery_hold_lift {"Region|family root": multiple}: today's pace is multiplied by the
+    # coming season's lift for that region and family (Jason 12/15: "today's pace x the January lift").
+    rd_lift = {}
+    for _k, _v in (S.get("recent_delivery_hold_lift") or {}).items():
+        try:
+            rd_lift[str(_k).strip()] = float(_v)
+        except (TypeError, ValueError):
+            pass
+    rd_hold["lift"] = rd_lift
+    def _rd_rate(l):
+        if rd_basis == "forecast":
+            return float(l.get("fc") or 0)
+        _p = (l["pace_ov"] if l.get("pace_ov") is not None else
+              max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump))
+        if rd_lift:
+            _r = str(l["family"]).split(" ")[0]
+            _r = _r if _r in ("9cm", "12cm", "17cm") else str(l["family"])
+            _p *= rd_lift.get(f"{(stores.get(l['store_id']) or {}).get('region')}|{_r}", 1.0)
+        return _p
     if rd_hold_wk > 0:
         _grp = defaultdict(list)
         _off = defaultdict(lambda: [0.0, 0.0])      # the family's products not in this availability
@@ -2566,8 +2589,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 _grp[(l["store_id"], l["family"])].append(l)
             elif not l["plannable"] and not l.get("accessory"):
                 _o = _off[(l["store_id"], l["family"])]
-                _o[0] += (l["pace_ov"] if l.get("pace_ov") is not None else
-                          max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump))
+                _o[0] += _rd_rate(l)
                 _o[1] += max(0.0, l.get("projected") or 0.0)
         _rd_st, _rd_fam = set(), defaultdict(int)
         for (_st, _fam), ls in _grp.items():
@@ -2575,8 +2597,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             recent = (_ld is not None and (anchor - _ld).days <= rd_days) or any((l.get("inbound") or 0) > 0 for l in ls)
             if not recent:
                 continue
-            pace = sum(l["pace_ov"] if l.get("pace_ov") is not None else
-                       max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump) for l in ls)
+            pace = sum(_rd_rate(l) for l in ls)
             stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
             pace, stock = pace + _off[(_st, _fam)][0], stock + _off[(_st, _fam)][1]
             if stock <= 0 or (pace > 0 and stock / pace < rd_hold_wk):
@@ -2597,7 +2618,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _rd_fam[_fam] += 1
         rd_hold["stores"] = len(_rd_st)
         rd_hold["by_family"] = dict(_rd_fam)
-        log(f"Recent-delivery hold ({rd_hold_wk:g}+ weeks at actual pace, delivery within {rd_days} days or on "
+        log(f"Recent-delivery hold ({rd_hold_wk:g}+ weeks at {'sized demand' if rd_basis == 'forecast' else 'actual pace'}, delivery within {rd_days} days or on "
             f"the road): {rd_hold['families_held']:,} store families at {rd_hold['stores']:,} stores held, "
             f"{rd_hold['trays_cut']:,} trays cut")
 
@@ -2648,24 +2669,43 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 store_due[st_id] = (True, cg, cw, due_status(store_last_del.get(st_id), arrival_of(st_id), cw, True)[1])
                 near_fill["made_due"] += 1
         if fcf and min_full_carts > 0:
-            for st_id in sorted(_near_st):
-                ls = by_store.get(st_id) or []
-                _se = shelf_equiv(ls)
-                if _se <= 0 or _se >= fill_target:
-                    continue
+            # full_cart_fill_scope "due" = every due store with an order, not only near-out stores.
+            # full_cart_fill_freight: an order under its freight minimum is raised the same way.
+            # full_cart_fill_second_cart: a one-cart order is then tried at two full carts (review 12/15).
+            _scope_due = str(S.get("full_cart_fill_scope", "near_out") or "near_out").lower() == "due"
+            _ff_frt = str(S.get("full_cart_fill_freight", False)).lower() in ("true", "1", "yes")
+            _ff_two = str(S.get("full_cart_fill_second_cart", False)).lower() in ("true", "1", "yes")
+            _f_pct = float(S.get("freight_floor_pct", 0) or 0)
+            _f_extra = float(S.get("freight_extra_cart_cost", 150) or 150)
+            _f_lane = {**{"Northern": 176.0, "Southern": 182.0, "Western": 267.0},
+                       **{str(k): float(v) for k, v in (S.get("freight_lane_rates") or {}).items()}}
+            _one = fill_target / max(1, min_full_carts)          # shelves that make one full cart
+
+            def _ncarts(se):
+                return max(1, int(math.ceil(se / CART_SHELVES - 1e-9)))
+
+            def _frt_ok(st_id, ls, n=None):
+                if not _ff_frt or _f_pct <= 0:
+                    return True
+                n = n or _ncarts(shelf_equiv(ls))
+                rate = ((STORE_FREIGHT.get(str(st_id)) if preview else None)
+                        or _f_lane.get((stores.get(st_id) or {}).get("region")) or 240.0)
+                val = sum(l["trays"] * l["upt"] * usd(l) for l in ls if l["plannable"])
+                return val >= (rate + _f_extra * max(0, n - 1)) / _f_pct
+
+            def _raise(st_id, ls, done):
                 cand = defaultdict(list)
                 for l in ls:
                     _w = fcf.get(_root(l["family"]), fcf.get(l["family"]))
                     if _w and _fillable(l):
                         cand[l["family"]].append((l, _w))
                 if not cand:
-                    continue
-                near_fill["full_cart_tried"] += 1
-                _snap = [(l, l.get("cov_set"), l.get("fam_cap_trays"), l.get("fam_cap_why")) for g in cand.values() for l, _w in g]
-                _u0 = sum(l["trays"] * l["upt"] for l in ls)
+                    return None
+                _snap = [(l, l.get("cov_set"), l.get("fam_cap_trays"), l.get("fam_cap_why"), l.get("full_cart_fill"))
+                         for g in cand.values() for l, _w in g]
                 _w = int(no_fill_wk)
                 _wmax = int(max(w for g in cand.values() for _l, w in g))
-                while _w < _wmax and shelf_equiv(ls) < fill_target:
+                while _w < _wmax and not done():
                     _w += 1
                     for _fam, g in cand.items():
                         _wf = min(float(_w), g[0][1])
@@ -2681,18 +2721,50 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                                 f"of supply")
                             l["full_cart_fill"] = _wf
                             size_line(l)
-                if shelf_equiv(ls) >= fill_target:
-                    near_fill["full_cart_stores"] += 1
-                    near_fill["full_cart_units_added"] += sum(l["trays"] * l["upt"] for l in ls) - _u0
-                else:
-                    for l, _c, _f, _y in _snap:
-                        for _key, _val in (("cov_set", _c), ("fam_cap_trays", _f), ("fam_cap_why", _y)):
-                            if _val is None:
-                                l.pop(_key, None)
-                            else:
-                                l[_key] = _val
-                        l.pop("full_cart_fill", None)
-                        size_line(l)
+                if done():
+                    return True
+                near_fill.setdefault("reach", {})[st_id] = (round(shelf_equiv(ls), 2), _frt_ok(st_id, ls, 2),
+                    sum(1 for g in cand.values() for l, _x in g if l["trays"] >= (l.get("tray_cap") or 0)), sum(len(g) for g in cand.values()))
+                for l, _c, _f, _y, _ff in _snap:
+                    for _key, _val in (("cov_set", _c), ("fam_cap_trays", _f), ("fam_cap_why", _y), ("full_cart_fill", _ff)):
+                        if _val is None:
+                            l.pop(_key, None)
+                        else:
+                            l[_key] = _val
+                    size_line(l)
+                return False
+
+            near_fill.update({"freight_filled": 0, "second_cart_tried": 0, "second_cart_stores": 0, "second_cart_units_added": 0})
+            _fill_st = set(_near_st)
+            if _scope_due:
+                _fill_st |= {st for st, _d in store_due.items() if _d and _d[0] and st in by_store}
+            for st_id in sorted(_fill_st):
+                ls = by_store.get(st_id) or []
+                _se = shelf_equiv(ls)
+                if _se <= 0:
+                    continue
+                _u0 = sum(l["trays"] * l["upt"] for l in ls)
+                if _se < fill_target or not _frt_ok(st_id, ls):
+                    _was_short = _se < fill_target
+                    near_fill["full_cart_tried"] += 1
+                    _ok = _raise(st_id, ls, lambda: shelf_equiv(ls) >= fill_target and _frt_ok(st_id, ls))
+                    if _ok:
+                        near_fill["full_cart_stores"] += 1
+                        near_fill["freight_filled"] += 0 if _was_short else 1
+                        near_fill["full_cart_units_added"] += sum(l["trays"] * l["upt"] for l in ls) - _u0
+                    else:
+                        continue
+                _se = shelf_equiv(ls)
+                if _ff_two and _one <= _se < 2 * _one and _ncarts(_se) == 1:
+                    _u1 = sum(l["trays"] * l["upt"] for l in ls)
+                    near_fill["second_cart_tried"] += 1
+                    if _raise(st_id, ls, lambda: shelf_equiv(ls) >= 2 * _one and _frt_ok(st_id, ls, 2)):
+                        near_fill["second_cart_stores"] += 1
+                        near_fill["second_cart_units_added"] += sum(l["trays"] * l["upt"] for l in ls) - _u1
+            if _ff_two or _ff_frt:
+                log(f"Fill extras: {near_fill['freight_filled']:,} orders raised over their freight minimum · second "
+                    f"full cart: {near_fill['second_cart_stores']:,} of {near_fill['second_cart_tried']:,} one-cart "
+                    f"stores (+{near_fill['second_cart_units_added']:,}u)")
         log(f"Near-out fill to {no_fill_wk:g} weeks: {near_fill['store_families']:,} store families at "
             f"{near_fill['stores']:,} stores ({near_fill['made_due']:,} made due) · full-cart fill {fcf or 'off'}: "
             f"{near_fill['full_cart_stores']:,} of {near_fill['full_cart_tried']:,} stores under one cart filled "
