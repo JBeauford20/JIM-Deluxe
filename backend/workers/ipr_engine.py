@@ -1471,6 +1471,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if _ftl is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _ftl):
             l["tray_cap"] = _ftl
             _why = f"{(sku_info.get(l['sku_id']) or {}).get('family')} limit {_ftl} trays per store"
+        _tc = l.get("trial_cap_trays")       # preview feed: trial quantity (reviewer 12/15, answers 18 and 22)
+        if _tc is not None and not l.get("directed_trays") and (l["tray_cap"] is None or l["tray_cap"] > _tc):
+            l["tray_cap"] = _tc
+            _why = l.get("trial_why") or "trial quantity"
         _sx = sku_unit_cap.get(l["sku_id"])
         if _sx is not None and (l["tray_cap"] is None or l["tray_cap"] > _sx // max(1, l["upt"])):
             l["tray_cap"] = _sx // max(1, l["upt"])
@@ -2356,7 +2360,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                         plannable=True, oh_conflict=None, fp_rate=(0.0 if _fam in H2O_TERR_FAMILIES else None),
                         accessory=is_accessory(_sk), acc_hist=True, best_lot=None, demand_estimate=None,
                         stockout_recovery=None, substitute_line=True, fc_engine=0.0, pace_ov=_ov["pace"],
-                        ov_group=_k[1])
+                        ov_group=_k[1], trial_cap_trays=2,
+                        trial_why="substitute trial: at most 2 trays until it has 4 weeks of in-stock sales here")
                     lines[(_st, _sk)] = nl
                     size_line(nl)
                     demand_ov["substitute_lines"] += 1
@@ -2379,6 +2384,16 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if l.get("conf") == "UNUSABLE":      # stock at landing comes from the review file
                     l["conf_engine"], l["conf"] = "UNUSABLE", "LOW"
                 size_line(l)
+            if _ov.get("trial_units") is not None:
+                # no in-stock history in a scarce group: one shelf as a trial, on the group's best line
+                _pl = [l for l in ls if l["plannable"]]
+                _best = max(_pl, key=lambda x: (x["fc"], -x["sku_id"])) if _pl else None
+                for l in _pl:
+                    l["trial_cap_trays"] = int(_ov["trial_units"] // max(1, l["upt"])) if l is _best else 0
+                    l["trial_why"] = (f"trial: no in-stock history for {_k[1]} at this store, one shelf "
+                                      f"({_ov['trial_units']:g} units) until it has 4 weeks of in-stock sales")
+                    size_line(l)
+                demand_ov["trial_groups"] = demand_ov.get("trial_groups", 0) + 1
             demand_ov["groups"] += 1
             demand_ov["lines"] += len(ls)
         log(f"PREVIEW what-if: demand and stock at landing replaced for {demand_ov['groups']:,} store x product "
