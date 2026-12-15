@@ -43,6 +43,7 @@ import stop_rules as SR
 import cart_menu as CM
 import master_flex as MF
 import store_rules
+import demand_ledger
 import ad_calendar as ADS
 from db_conn import get_conn
 # Proven pieces carried over from the legacy engine (physical/packing truths, not policy)
@@ -2315,16 +2316,61 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
 
     # PREVIEW ONLY what-if: weekly demand and stock at landing by store x product group from an outside
     # study (leadership review 12/15), split over the group's lines by the engine's own shares.
+    # demand_mode "slider" (leadership proposal 12/15, "one number drives the order"): the same step,
+    # fed by the engine itself in a real run too: weekly demand per store x group = the store's
+    # in-stock pace x lift_sliders[region|group] (demand_ledger). Stock at landing stays the engine's.
     demand_ov = {"groups": 0, "lines": 0, "groups_without_lines": 0}
-    if preview and DEMAND_OVERRIDE:
+    _dov, _dgrp = (DEMAND_OVERRIDE if preview else {}), DEMAND_GROUP
+    demand_mode = str(S.get("demand_mode", "engine") or "engine").lower()
+    if demand_mode == "slider":
+        _sl = S.get("lift_sliders") or {}
+        _led = demand_ledger.instock_pace(
+            cur, anchor, weeks=int(float(S.get("instock_pace_weeks", 6) or 6)), sliders=_sl,
+            fallback=str(S.get("instock_pace_fallback", True)).lower() in ("true", "1", "yes"))
+        _dgrp = demand_ledger.sku_groups(cur)
+        _dov = {}
+        # Stock at landing in slider mode (review 12/15, Q2): what the store holds and has on the road,
+        # less what it sells before landing at TODAY's pace x selldown_ramp (one multiple per week from
+        # the latest sales day; 1.0 after the list ends). The slider applies from landing on.
+        _ramp = [float(x) for x in (S.get("selldown_ramp") or [])]
+        _sd_bump = float(S.get("post_delivery_pace_divisor", 1.37) or 1.37)
+        _sd_n = 0
+        for l in lines.values():
+            if l["sku_id"] not in _dgrp or l.get("directed_trays") or l.get("conf") == "UNUSABLE":
+                continue
+            _pace = max(float(l.get("r4") or 0), float(l.get("r2") or 0) / _sd_bump)
+            _days, _sold, _w = dta_of(l["store_id"]), 0.0, 0
+            while _days > 0:
+                _d = min(7, _days)
+                _sold += _pace / 7.0 * _d * (_ramp[_w] if _w < len(_ramp) else 1.0)
+                _days -= _d
+                _w += 1
+            l["projected_engine"] = l.get("projected")
+            l["projected"] = max(0.0, float(l.get("oh_adj") or 0) + float(l.get("inbound") or 0) - _sold)
+            _sd_n += 1
+        demand_ov["selldown"] = {"ramp": _ramp, "lines": _sd_n}
+        for (_st, _g), _v in _led["pace"].items():
+            _x = demand_ledger.slider(_sl, (stores.get(_st) or {}).get("region"), _g)
+            _dov[(str(_st), _g)] = {"demand": _v["pace"] * _x, "stock": None, "pace": _v["pace"],
+                                    "trial_shelf": _v["weeks_in_stock"] == 0 and not _v.get("own_history"),
+                                    "slider": _x, "source": _v["source"]}
+        demand_ov.update({"mode": "slider", "window": [str(d) for d in _led["window"]], "sources": _led["stats"],
+                          "trial_groups_offered": sum(1 for v in _dov.values() if v["trial_shelf"]),
+                          "sliders": {k: demand_ledger.slider(_sl, k.split("|")[0], k.split("|")[1])
+                                      for k in sorted(set(demand_ledger.DEFAULT_SLIDERS) | set(_sl))}})
+        log(f"Demand mode slider: in-stock pace {_led['window'][0]} to {_led['window'][1]} for {len(_dov):,} store x "
+            f"groups: {_led['stats']['in_stock']:,} in stock now, {_led['stats']['last_year']:,} on their own rate "
+            f"last January, {_led['stats']['prior_pace']:,} on their own prior pace, "
+            f"{demand_ov['trial_groups_offered']:,} on the region x grade median as a trial")
+    if _dov:
         _og = defaultdict(list)
         for l in lines.values():
-            _g = DEMAND_GROUP.get(l["sku_id"])
+            _g = _dgrp.get(l["sku_id"])
             if _g and not l.get("directed_trays"):
                 _og[(str(l["store_id"]), _g)].append(l)
         demand_ov["substitute_lines"] = 0
         _sub_by_group = defaultdict(list)
-        for _sk, _g in DEMAND_GROUP.items():
+        for _sk, _g in _dgrp.items():
             _i = sku_info.get(_sk) or {}
             if (_sk in plannable and _sk in pack and supply.get(_sk, 0) > 0 and not _i.get("is_holiday")
                     and (_i.get("ipr_family") or "Unmapped") not in excluded_fams
@@ -2333,7 +2379,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 _sub_by_group[_g].append(_sk)
         for _g in _sub_by_group:
             _sub_by_group[_g].sort(key=lambda x: (-supply.get(x, 0), x))
-        for _k, _ov in DEMAND_OVERRIDE.items():
+        for _k, _ov in _dov.items():
             ls = _og.get(_k)
             if not ls and _ov["demand"] > 0 and _sub_by_group.get(_k[1]):
                 # no line: the store never sold a product of this group. Offer the group's product
@@ -2353,7 +2399,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                         store_id=_st, sku_id=_sk, family=_fam, fc=_ov["demand"],
                         method=f"substitute: no product of {_k[1]} has sold here; group demand from the review file",
                         r2=0.0, r4=0.0, r10=0.0, r13=0.0, onhand=0.0, conf="LOW", oh_src="review file",
-                        oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=_ov["stock"], cover_days=0.0,
+                        oh_adj=0.0, inbound=0, inbound_src="none", before_arrival=0.0, projected=(_ov["stock"] or 0.0), cover_days=0.0,
                         risk="Unknown", need=0.0, upt=int(pack[_sk].get("units_per_tray") or 1), trays=0, cap_note=None,
                         price=_p, price_src=_psrc, last_del=(dels.get((_st, _sk)) or {}).get("last_del"), sales13=0.0,
                         cohort=0.0, stock_at_arrival=None, inbound_later=[], lost_before_arrival=0.0, old_projected=0.0,
@@ -2378,12 +2424,19 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 _sh = (l["fc"] / _f) if _f > 0 else 1.0 / len(ls)
                 l["fc_engine"] = l["fc"]
                 l["fc"] = _ov["demand"] * _sh
-                l["projected"] = _ov["stock"] * ((max(0.0, l.get("projected") or 0.0) / _p) if _p > 0 else _sh)
+                if _ov["stock"] is not None:
+                    l["projected"] = _ov["stock"] * ((max(0.0, l.get("projected") or 0.0) / _p) if _p > 0 else _sh)
                 l["pace_ov"] = _ov["pace"] * _sh
                 l["ov_group"] = _k[1]                # ceiling and hold are judged on the review file's group
-                if l.get("conf") == "UNUSABLE":      # stock at landing comes from the review file
+                if l.get("conf") == "UNUSABLE" and _ov["stock"] is not None:      # stock at landing comes from the review file
                     l["conf_engine"], l["conf"] = "UNUSABLE", "LOW"
                 size_line(l)
+            if _ov.get("trial_shelf") and _ov.get("trial_units") is None:
+                # no in-stock week for this group here: one shelf of its best line as a trial
+                _pl0 = [l for l in ls if l["plannable"] and l["sku_id"] in pack]
+                if _pl0:
+                    _b0 = max(_pl0, key=lambda x: (x["fc"], -x["sku_id"]))
+                    _ov = dict(_ov, trial_units=max(1, int(pack[_b0["sku_id"]]["trays_per_shelf"])) * _b0["upt"])
             if _ov.get("trial_units") is not None:
                 # no in-stock history in a scarce group: one shelf as a trial, on the group's best line
                 _pl = [l for l in ls if l["plannable"]]
@@ -2396,7 +2449,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 demand_ov["trial_groups"] = demand_ov.get("trial_groups", 0) + 1
             demand_ov["groups"] += 1
             demand_ov["lines"] += len(ls)
-        log(f"PREVIEW what-if: demand and stock at landing replaced for {demand_ov['groups']:,} store x product "
+        log(f"{'Slider demand' if demand_mode == 'slider' else 'PREVIEW what-if'}: demand and stock at landing replaced for {demand_ov['groups']:,} store x product "
             f"groups ({demand_ov['lines']:,} lines); {demand_ov['substitute_lines']:,} substitute lines added; "
             f"{demand_ov['groups_without_lines']:,} groups with demand have no line")
 
@@ -2655,6 +2708,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 _fd[_k] += l["fc"]
                 _fs[_k] += max(0.0, l.get("projected") or 0.0)
         _near = {k for k, d in _fd.items() if _fs[k] / d < _no_line}
+        if str(S.get("near_out_needs_supply", False)).lower() in ("true", "1", "yes"):
+            # review 12/15: "a store short only in 17cm, with no 17cm available, is not due"
+            _can = {(l["store_id"], _root(l["family"])) for l in lines.values()
+                    if _fillable(l) and supply.get(l["sku_id"], 0) > 0}
+            near_fill["near_without_supply"] = len(_near - _can)
+            _near &= _can
         _near_st = set()
         for l in lines.values():
             if _fillable(l) and (l["store_id"], _root(l["family"])) in _near:
@@ -2755,7 +2814,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                     else:
                         continue
                 _se = shelf_equiv(ls)
-                if _ff_two and _one <= _se < 2 * _one and _ncarts(_se) == 1:
+                if _ff_two and _one <= _se < 2 * _one:      # one full cart, with or without a part second cart
                     _u1 = sum(l["trays"] * l["upt"] for l in ls)
                     near_fill["second_cart_tried"] += 1
                     if _raise(st_id, ls, lambda: shelf_equiv(ls) >= 2 * _one and _frt_ok(st_id, ls, 2)):

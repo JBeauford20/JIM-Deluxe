@@ -55,6 +55,28 @@ CATALOG = [
          help="Jason's Week 49 brief item 9: fill all shelf positions, not just a percentage of the cart. "
               "Empty positions on a store's carts are filled with products it has proven it sells, within "
               "weeks of supply, tray limits and supply. Never adds a cart; H2O/Terrarium are never filler."),
+    dict(key="demand_mode", group="Demand and goal", label="Where weekly demand comes from", kind="choice",
+         default="engine", choices=["engine", "slider"],
+         choice_labels={"engine": "The engine's own estimate (today's method)",
+                        "slider": "In-stock pace x the lift slider for the region and product group"},
+         help="Leadership proposal 12/15: one number drives the order. Slider = units per week in the weeks "
+              "the group was in stock at the store, times the lift set for its region and group."),
+    dict(key="lift_sliders", group="Demand and goal", label="Lift sliders (region|group: multiple)", kind="map_pct", min=0.5, max=3, allow_blank=True,
+         default={}, help="Only used when demand comes from the sliders. Blank = last January's in-stock lift. "
+                          "Range 0.5 to 3.0 (H2O at most 2.0)."),
+    dict(key="instock_pace_fallback", group="Demand and goal", kind="bool", default=True,
+         label="Out-of-stock stores use their own history before the trial shelf",
+         help="A store with no in-stock week for a group uses its own in-stock rate last January, else its last "
+              "in-stock pace from the 13 weeks before; only a store with neither gets the one-shelf trial."),
+    dict(key="selldown_ramp", group="Demand and goal", kind="list", default=[],
+         label="Sell-down to landing: weekly multiples on today's pace",
+         help="Slider demand only. What a store sells before the order lands = today's pace x these multiples, "
+              "one per week from the latest sales day (e.g. 1.23, 1.88, 1.32 for late December). Blank = today's pace."),
+    dict(key="near_out_needs_supply", group="Sell-through gates", kind="bool", default=False,
+         label="A running-out family makes a store due only if the DC can supply it",
+         help="Review 12/15: a store short only in a family the DC cannot ship this week is not due."),
+    dict(key="instock_pace_weeks", group="Demand and goal", label="In-stock pace: full weeks looked at", kind="number",
+         default=6, min=3, max=13, help="The latest full Monday-Sunday weeks of sales the in-stock pace is measured on."),
     dict(key="demand_estimator", group="Demand and goal", label="Store x SKU demand estimate", kind="choice",
          default="recovery", choices=["recovery", "compare", "engine"],
          choice_labels={"recovery": "Jason's demand-recovery method sets demand and stock at receipt",
