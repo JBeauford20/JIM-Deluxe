@@ -2570,8 +2570,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             return l["fc"] / _lift if _basis == "unlifted" and _lift > 0 else l["fc"]
         # stock and selling of the family's products that are NOT in this week's availability count
         # too (12/15: a store holding 25 of one Collector was sent another Collector)
+        # Behind family_ceiling_counts_unlisted (default off) so the code is a no-op until switched on.
         _off = defaultdict(lambda: [0.0, 0.0])
-        for l in lines.values():
+        for l in (lines.values() if bool(S.get("family_ceiling_counts_unlisted", False)) else ()):
             if (not l["plannable"] and not l.get("accessory") and l["family"] not in H2O_TERR_FAMILIES
                     and (l.get("fc") or 0) > 0):
                 _o = _off[(l["store_id"], l.get("ov_group") or l["family"])]
@@ -6326,15 +6327,19 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 return sum((len(o_["carts"]) if _cap_carts else 1) for s_, o_ in orders.items()
                            if o_["carts"] and _reg1(s_) == reg_)
 
-            def _over_regs1(extra=None):
+            def _over_regs1(extra=None, add=False):
+                # add=True tests "would one more single in region `extra` go over" (extra is None
+                # when no regional shares are set, so it cannot double as the flag)
                 n_ = Counter(_reg1(s_) for s_ in _singles1())
-                for s_, o_ in orders.items():        # "every one-cart drop counts": a directed-only
+                # counted only under the 12/15 regional / by-carts rules, so default settings
+                # keep the earlier count exactly
+                for s_, o_ in (orders.items() if (_reg_share or _cap_carts) else ()):   # "every one-cart drop counts": a directed-only
                     if len(o_["carts"]) == 1 and not _single1(s_) and not _exempt1(s_):   # one-cart stop is
                         n_[_reg1(s_)] += 1           # counted against the share, though never held
-                if extra is not None:
+                if add:
                     n_[extra] += 1
                 return {r_ for r_, c_ in n_.items()
-                        if c_ > _share1(r_) * (_base1(r_) + (1 if extra == r_ else 0)) + 1e-9}
+                        if c_ > _share1(r_) * (_base1(r_) + (1 if add and extra == r_ else 0)) + 1e-9}
 
             def _over1():
                 return bool(_over_regs1())
@@ -6456,7 +6461,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 one_cap["readmitted_single"] = 0
                 for st_id in sorted([x for x in _held1 if not (orders.get(x) or {}).get("carts")],
                                     key=lambda x: (-_store_prio(x), x)):
-                    if _reg1(st_id) in _over_regs1(extra=_reg1(st_id)):
+                    if _reg1(st_id) in _over_regs1(extra=_reg1(st_id), add=True):
+                        if not _reg_share:
+                            break                        # one chain-wide share: no later store can fit either
                         continue
                     if (stores.get(st_id) or {}).get("capacity_carts"):
                         continue

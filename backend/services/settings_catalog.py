@@ -411,6 +411,10 @@ CATALOG = [
     dict(key="freight_extra_cart_cost", group="Minimum order and carts",
          label="Freight for each cart after the first at a stop", kind="number", default=150, min=0, max=1000,
          help="Ryan: once the truck stops at a store, a second cart costs about $150 more."),
+    dict(key="family_ceiling_counts_unlisted", group="Sell-through gates", kind="bool", default=False,
+         label="Family ceiling counts stock of the family's products that are not in this week's availability",
+         help="Leadership review 12/15: a store holding plenty of one Collector should not be sent another. "
+              "Off = the ceiling looks only at products that can ship this week."),
     dict(key="family_ceiling_rate", group="Sell-through gates", label="Rate the family ceiling uses",
          kind="choice", default="unlifted", choices=["unlifted", "forecast", "pace"],
          help="unlifted = demand estimate before forward_demand_lift; forecast = the sized rate; "
