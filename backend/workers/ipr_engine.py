@@ -104,6 +104,8 @@ DEFAULT_CADENCE_BUFFER_WEEKS = 1
 SETTINGS_OVERRIDE = {}           # preview-only what-if overrides of ipr_settings (scenario analysis)
 STORE_OVERRIDES = {}             # preview-only {store_id: {col: value}} (e.g. a store master not yet loaded)
 AVAIL_MOVES = []                 # preview-only availability what-ifs; never written
+DEMAND_OVERRIDE = {}             # preview-only {(store_id str, sku_id): {"demand","stock","pace"}} weekly demand and stock at landing by product group
+DEMAND_GROUP = {}                # preview-only {sku_id: group name} for DEMAND_OVERRIDE keys (store_id str, group)
 STORE_FREIGHT = {}               # preview-only {store_id: freight $ for the first cart} (carrier table not loaded yet)
 SCENARIO_OVERRIDES = []          # preview-only extra directives (what-if / tests); never written
 DIRECTED_MAX_SHELVES = 10        # ceiling on one directed shipment per store (setting directed_max_shelves)
@@ -2285,6 +2287,34 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         f"plannable: {sum(1 for l in lines.values() if l['plannable']):,} · with need: "
         f"{sum(1 for l in lines.values() if l['trays'] > 0):,}")
 
+    # PREVIEW ONLY what-if: weekly demand and stock at landing by store x product group from an outside
+    # study (leadership review 12/15), split over the group's lines by the engine's own shares.
+    demand_ov = {"groups": 0, "lines": 0, "groups_without_lines": 0}
+    if preview and DEMAND_OVERRIDE:
+        _og = defaultdict(list)
+        for l in lines.values():
+            _g = DEMAND_GROUP.get(l["sku_id"])
+            if _g and not l.get("directed_trays"):
+                _og[(str(l["store_id"]), _g)].append(l)
+        for _k, _ov in DEMAND_OVERRIDE.items():
+            ls = _og.get(_k)
+            if not ls:
+                demand_ov["groups_without_lines"] += 1 if _ov["demand"] > 0 else 0
+                continue
+            _f = sum(l["fc"] for l in ls)
+            _p = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
+            for l in ls:
+                _sh = (l["fc"] / _f) if _f > 0 else 1.0 / len(ls)
+                l["fc_engine"] = l["fc"]
+                l["fc"] = _ov["demand"] * _sh
+                l["projected"] = _ov["stock"] * ((max(0.0, l.get("projected") or 0.0) / _p) if _p > 0 else _sh)
+                l["pace_ov"] = _ov["pace"] * _sh
+                size_line(l)
+            demand_ov["groups"] += 1
+            demand_ov["lines"] += len(ls)
+        log(f"PREVIEW what-if: demand and stock at landing replaced for {demand_ov['groups']:,} store x product "
+            f"groups ({demand_ov['lines']:,} lines); {demand_ov['groups_without_lines']:,} groups with demand have no line")
+
     # ══ 5. FAMILY GRADES + MATURE-DELIVERY CONVERSION GATES (§6, §11, §24) ═══
     fam_vel, fam_sales, fam_cohort = defaultdict(float), defaultdict(float), defaultdict(float)
     fam_lastdel = defaultdict(lambda: None)
@@ -2443,7 +2473,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             recent = (_ld is not None and (anchor - _ld).days <= rd_days) or any((l.get("inbound") or 0) > 0 for l in ls)
             if not recent:
                 continue
-            pace = sum(max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump) for l in ls)
+            pace = sum(l["pace_ov"] if l.get("pace_ov") is not None else
+                       max(float(l.get("r4") or 0), float(l.get("r2") or 0) / rd_bump) for l in ls)
             stock = sum(max(0.0, l.get("projected") or 0.0) for l in ls)
             if stock <= 0 or (pace > 0 and stock / pace < rd_hold_wk):
                 continue
@@ -2770,7 +2801,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         _fd, _fs, _fv = defaultdict(float), defaultdict(float), defaultdict(float)
         for l in lines.values():
             if not l.get("accessory") and (l.get("fc") or 0) > 0:
-                _k = (l["store_id"], l["family"])
+                _root = str(l["family"]).split(" ")[0]
+                _k = (l["store_id"], _root if _root in ("9cm", "12cm", "17cm") else l["family"])
                 _fd[_k] += l["fc"]
                 _fs[_k] += max(0.0, l.get("projected") or 0.0)
                 _fv[_k] += l["fc"] * usd(l)
@@ -7402,6 +7434,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "one_cart_cap": one_cap,
         "family_ceiling": fam_ceil,
         "recent_delivery_hold": rd_hold,
+        "demand_override": demand_ov,
         "lost_sales_rank": lost_rank,
         "freight_floor": {**fr_stats, "held_wholesale": round(fr_stats["held_wholesale"], 2)},
         "shelf_rules": {"count_cap": shelf_count_cap, "max_shelves_without_count_cap": SK.HEIGHT_ONLY_MAX_SHELVES,
