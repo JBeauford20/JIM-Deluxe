@@ -452,6 +452,10 @@ CATALOG = [
          label="Reports cost freight at the freight minimum's rates",
          help="Review 12/16: off = every cart is costed at the flat cart cost. On = the store's own rate, else the "
               "regional rate, plus the extra-cart cost, the same figures the freight minimum uses. Reports only."),
+    dict(key="one_cart_cap_base", group="Minimum order and carts", kind="choice", choices=["before", "current"], default="before",
+         label="One-cart limit: share is counted on",
+         help="Leadership 12/16: before = the carts (or stops) that qualified before the limit held anyone. "
+              "current = what is left after each hold, which shrinks the base and holds more (the earlier, wrong count)."),
     dict(key="due_trigger", group="Delivery timing", kind="choice", choices=["cadence", "need"], default="cadence",
          label="What makes a store due",
          help="Review 12/16: cadence = due by delivery cadence, as before. need = cadence is a readout only; a store is "

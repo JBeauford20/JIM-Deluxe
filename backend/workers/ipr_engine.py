@@ -6399,9 +6399,22 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             def _stops1():
                 return sum(1 for o_ in orders.values() if o_["carts"])
 
-            def _base1(reg_):
+            def _base_now1(reg_):
                 return sum((len(o_["carts"]) if _cap_carts else 1) for s_, o_ in orders.items()
                            if o_["carts"] and _reg1(s_) == reg_)
+
+            # one_cart_cap_base "before" (leadership 12/16: counting on what survives the limit is a bug):
+            # the share is taken of the carts / stops that qualified BEFORE the limit held anyone, so
+            # holding a store does not shrink the base and hold more. "current" = the earlier count.
+            _base_mode1 = str(S.get("one_cart_cap_base", "before") or "before").lower()
+            _base_frozen1 = {}
+
+            def _base1(reg_):
+                if _base_mode1 == "current":
+                    return _base_now1(reg_)
+                if reg_ not in _base_frozen1:
+                    _base_frozen1[reg_] = _base_now1(reg_)
+                return max(_base_frozen1[reg_], _base_now1(reg_))
 
             def _over_regs1(extra=None, add=False):
                 # add=True tests "would one more single in region `extra` go over" (extra is None
@@ -6469,6 +6482,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 return True
 
             one_cap["singles_before"], one_cap["stops_before"] = len(_singles1()), _stops1()
+            for _r0 in sorted({_reg1(s_) for s_, o_ in orders.items() if o_["carts"]}, key=str):
+                _base1(_r0)                                   # fix the base before anyone is held
+            one_cap["base"] = _base_mode1
+            one_cap["base_before"] = {str(k): v for k, v in _base_frozen1.items()}
             # one_cart_cap_hold off: second carts only, a store is never held to meet the share
             _hold1 = str(S.get("one_cart_cap_hold", True)).lower() not in ("false", "0", "no")
             # Josh 12/14: stock freed by held single-cart stores is used, not left idle
