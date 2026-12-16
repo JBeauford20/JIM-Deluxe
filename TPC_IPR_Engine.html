@@ -584,7 +584,7 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Policies</h2><span class="sub">The rules the engine runs on. A change applies to the next engine run; runs already made are not changed.</span>
-      <span class="act"><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
+      <span class="act"><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Leadership review 12/16: the settings the slider design runs on. Untick to see every policy."><input type="checkbox" id="polCore" checked onchange="xPolFind(document.getElementById('polFind').value)"> Slider design settings only</label><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
     <div id="polBody"><div class="xempty">Loading policies&hellip;</div></div>
   </div>
   <div class="xpanel">
@@ -5563,11 +5563,12 @@ async function xPolSave(key,useDefault){
   }catch(e){X_POL.busy=null;if(b){b.disabled=false;b.textContent='Save';}toast('Not saved: '+e.message,'danger');}
 }
 function xPolCode(gi,si){var a='abcdefghijklmnopqrstuvwxyz';return (gi+1)+(si<26?a[si]:a[Math.floor(si/26)-1]+a[si%26]);}
+var X_POL_CORE=['demand_mode','lift_sliders','selldown_ramp','onhand_method','near_out_needs_supply','near_out_fill_weeks','sizing_horizon_weeks','family_ceiling_weeks','family_ceiling_rate','full_cart_fill_weeks','full_cart_fill_scope','full_cart_fill_freight','full_cart_fill_second_cart','recent_delivery_hold_weeks','recent_delivery_hold_rate','recent_delivery_days','freight_floor_pct','freight_extra_cart_cost','freight_lane_rates','one_cart_max_share','one_cart_max_share_by_region','one_cart_cap_basis','one_cart_cap_exempt_regions','min_cart_fill_pct','cart_fill_basis','shelf_count_cap','max_carts_per_store','sku_max_units_per_store','h2o_terrarium_max_trays','h2o_terrarium_store_max_trays','h2o_terrarium_window_weeks','priority_basis','store_allowlist'];
 function xPolFind(q){
-  q=String(q||'').trim().toLowerCase();var any=false,codes=Object.keys(X_POL.code||{}).map(function(k){return X_POL.code[k];});
+  q=String(q||'').trim().toLowerCase();var cb=document.getElementById('polCore'),core=!!(cb&&cb.checked);var any=false,codes=Object.keys(X_POL.code||{}).map(function(k){return X_POL.code[k];});
   var isCode=/^\d+[a-z]{0,2}$/.test(q)&&codes.some(function(c){return c===q||(/^\d+$/.test(q)&&c.replace(/[a-z]+$/,'')===q);});
   document.querySelectorAll('#polBody .polGrp').forEach(function(g){var n=0;
-    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),code=d.split(' ')[0],ok=!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0);tr.style.display=ok?'':'none';if(ok)n++;});
+    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),code=d.split(' ')[0],ok=(!core||tr.getAttribute('data-core')==='1')&&(!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0));tr.style.display=ok?'':'none';if(ok)n++;});
     g.style.display=n?'':'none';if(n)any=true;});
   var no=document.getElementById('polNone');if(no)no.style.display=any?'none':'';
 }
@@ -5617,17 +5618,17 @@ async function xLoadPol(){
         g.settings.map(function(s,si){X_POL.idx[s.key]=s;var code=xPolCode(gi,si);X_POL.code[s.key]=code;
           var lc=s.last_change,same=JSON.stringify(s.value)===JSON.stringify(s.default);
           var foot=s.is_default?'Built-in default (never changed here)':(lc?'Last changed '+xDate(lc.at)+' by '+escH(String(lc.by||'').split('@')[0])+'. See the change history for why.':escH(xPlain(s.status||'')));
-          return '<tr id="pol_'+code+'" data-find="'+escH((code+' '+s.label+' '+(s.help||'')+' '+s.key).toLowerCase())+'"><td style="width:44%"><span class="xtag" style="margin-right:6px" title="Policy number">'+code+'</span><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
+          return '<tr id="pol_'+code+'" data-core="'+(X_POL_CORE.indexOf(s.key)>=0?1:0)+'" data-find="'+escH((code+' '+s.label+' '+(s.help||'')+' '+s.key).toLowerCase())+'"><td style="width:44%"><span class="xtag" style="margin-right:6px" title="Policy number">'+code+'</span><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
             '<td>'+xPolCtl(s,dis)+'</td>'+
             '<td class="r" style="white-space:nowrap">'+(dis?'':'<button class="xbtn xbtn-p xbtn-sm" id="polSave_'+escH(s.key)+'" disabled onclick="xPolSave(\''+escH(s.key)+'\')">Save</button>'+
               (same?'':' <button class="xbtn xbtn-s xbtn-sm" title="Built-in default: '+escH(xPolFmt(s.kind,s.default))+'" onclick="xPolSave(\''+escH(s.key)+'\',true)">Use default</button>'))+'</td></tr>';}).join('')+
         '</tbody></table></div></div>';});
-    h+='<div class="xempty" id="polNone" role="status" style="display:none">No policy matches. Try a number like 3b or one word.</div>';
+    h+='<div class="xempty" id="polNone" role="status" style="display:none">No policy matches. Try a number like 3b or one word, or untick &ldquo;Slider design settings only&rdquo;.</div>';
     var adv=d.advanced||[];
     if(adv.length)h+='<details style="border-top:1px solid var(--x-border)"><summary class="xph" style="cursor:pointer"><b>Advanced settings ('+xN(adv.length)+')</b> <span class="xwhy">read only here: scoring weights, per-SKU freshness, store rule definitions</span></summary><div class="xscroll"><table class="xdata"><thead><tr><th>Setting</th><th>Value</th><th>Source</th></tr></thead><tbody>'+
       adv.map(function(r){var v=r.value,vs=typeof v==='object'?JSON.stringify(v):String(v);if(vs.length>160)vs=vs.slice(0,160)+'...';
         return '<tr><td><b>'+escH(xHuman(r.key))+'</b>'+(r.note?'<div class="xwhy">'+escH(xPlain(r.note))+'</div>':'')+'</td><td class="xsmall" style="font-family:Consolas,monospace;overflow-wrap:anywhere;max-width:340px">'+escH(vs)+'</td><td class="xwhy">'+escH(xPlain(r.status||''))+'</td></tr>';}).join('')+'</tbody></table></div></details>';
-    el.innerHTML=h;var pf=document.getElementById('polFind');if(pf&&pf.value)xPolFind(pf.value);
+    el.innerHTML=h;var pf=document.getElementById('polFind');xPolFind(pf?pf.value:'');
   }catch(e){el.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not load policies: '+escH(e.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadPol()">Try again</button></span></div>';}
   if(!hi)return;
   try{

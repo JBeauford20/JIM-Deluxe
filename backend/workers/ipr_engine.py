@@ -107,6 +107,21 @@ STORE_OVERRIDES = {}             # preview-only {store_id: {col: value}} (e.g. a
 AVAIL_MOVES = []                 # preview-only availability what-ifs; never written
 DEMAND_OVERRIDE = {}             # preview-only {(store_id str, sku_id): {"demand","stock","pace"}} weekly demand and stock at landing by product group
 DEMAND_GROUP = {}                # preview-only {sku_id: group name} for DEMAND_OVERRIDE keys (store_id str, group)
+
+
+def store_freight_rates(cur, preview):
+    """{store_id text: freight $ for the first cart}: carrier table store_freight_rates when it is
+    loaded, plus the preview feed. One source for the fill step and the freight floor (review 12/16)."""
+    out = {}
+    cur.execute("SELECT to_regclass('public.store_freight_rates') IS NOT NULL AS ok")
+    if cur.fetchone()["ok"]:
+        cur.execute("SELECT store_id, freight_per_cart FROM store_freight_rates WHERE freight_per_cart > 0")
+        out = {str(r["store_id"]): float(r["freight_per_cart"]) for r in cur.fetchall()}
+    if preview:
+        out.update({str(k): float(v) for k, v in STORE_FREIGHT.items()})
+    return out
+
+
 STORE_FREIGHT = {}               # preview-only {store_id: freight $ for the first cart} (carrier table not loaded yet)
 SCENARIO_OVERRIDES = []          # preview-only extra directives (what-if / tests); never written
 DIRECTED_MAX_SHELVES = 10        # ceiling on one directed shipment per store (setting directed_max_shelves)
@@ -1142,7 +1157,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if sk in sku_info:
             eff_del[(st_id, sku_info[sk]["ipr_family"] or "Unmapped")] += float(dv.get("d13") or 0)
     eff = {k: shipping_efficiency(eff_sold.get(k, 0.0), eff_del.get(k, 0.0))
-           for k in set(eff_sold) | set(eff_del)}
+           for k in sorted(set(eff_sold) | set(eff_del), key=str)}
     store_eff_s, store_eff_d = defaultdict(float), defaultdict(float)
     for (st_id, _f), v in eff_sold.items():
         store_eff_s[st_id] += v
@@ -1198,7 +1213,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     for (_st, f), v in eff_del.items():
         fam_eff_d[f] += v
     shrink, shrink_src = {}, {}
-    for f in set(shrink_in) | set(fam_eff_d):
+    for f in sorted(set(shrink_in) | set(fam_eff_d), key=str):
         if f in shrink_over:
             shrink[f], shrink_src[f] = shrink_over[f], "shrink_rate_override"
             continue
@@ -2748,6 +2763,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _f_extra = float(S.get("freight_extra_cart_cost", 150) or 150)
             _f_lane = {**{"Northern": 176.0, "Southern": 182.0, "Western": 267.0},
                        **{str(k): float(v) for k, v in (S.get("freight_lane_rates") or {}).items()}}
+            _f_store = store_freight_rates(cur, preview)         # same rates the freight floor uses
             _one = fill_target / max(1, min_full_carts)          # shelves that make one full cart
 
             def _ncarts(se):
@@ -2757,7 +2773,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if not _ff_frt or _f_pct <= 0:
                     return True
                 n = n or _ncarts(shelf_equiv(ls))
-                rate = ((STORE_FREIGHT.get(str(st_id)) if preview else None)
+                rate = (_f_store.get(str(st_id))
                         or _f_lane.get((stores.get(st_id) or {}).get("region")) or 240.0)
                 val = sum(l["trays"] * l["upt"] * usd(l) for l in ls if l["plannable"])
                 return val >= (rate + _f_extra * max(0, n - 1)) / _f_pct
@@ -4461,13 +4477,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     fr_extra = float(S.get("freight_extra_cart_cost", 150) or 150)
     fr_lane = {**{"Northern": 176.0, "Southern": 182.0, "Western": 267.0},
                **{str(k): float(v) for k, v in (S.get("freight_lane_rates") or {}).items()}}
-    store_frt = {}
-    cur.execute("SELECT to_regclass('public.store_freight_rates') IS NOT NULL AS ok")
-    if cur.fetchone()["ok"]:
-        cur.execute("SELECT store_id, freight_per_cart FROM store_freight_rates WHERE freight_per_cart > 0")
-        store_frt = {str(r["store_id"]): float(r["freight_per_cart"]) for r in cur.fetchall()}
-    if preview:
-        store_frt.update({str(k): float(v) for k, v in STORE_FREIGHT.items()})
+    store_frt = store_freight_rates(cur, preview)
     fr_stats = {"pct": fr_pct, "extra_cart_cost": fr_extra, "stores_with_own_rate": len(store_frt),
                 "held_stores": 0, "held_units": 0, "held_wholesale": 0.0}
 

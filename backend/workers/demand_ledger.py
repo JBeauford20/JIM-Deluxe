@@ -96,7 +96,7 @@ def _window(cur, grp, start, weeks, fresh_weeks, min_fresh_units, stock_test="be
         if g:
             fam_recv[(r["store_id"], family_root(g))][wk(r["w"])] += float(r["u"] or 0)
     instock = {}                                           # (store, family root) -> [bool per window week]
-    for k in set(fam_recv) | set(fam_sold):
+    for k in sorted(set(fam_recv) | set(fam_sold), key=str):   # fixed order: a set of (store, name) changes order with the hash seed
         rv, sl, flags = fam_recv[k], fam_sold[k], []
         for j in range(fresh_weeks, n_all):
             lo = j - fresh_weeks + 1
@@ -160,7 +160,7 @@ def instock_pace(cur, last_sale_day, weeks=6, fresh_weeks=8, min_fresh_units=6, 
         decline = {k: (a / b if b > 0 else 1.0) for k, (a, b) in mv.items()}
         stats["decline"] = {f"{k[0]}|{k[1]}": round(v, 3) for k, v in sorted(decline.items())}
         stats["last_year_window"] = [str(jan), str(jan + datetime.timedelta(days=27))]
-        for k in set(ly) | set(prior):
+        for k in sorted(set(ly) | set(prior), key=str):
             if k in out or k[0] not in sinfo:
                 continue
             reg = sinfo[k[0]][0]
