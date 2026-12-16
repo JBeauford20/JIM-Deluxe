@@ -380,6 +380,20 @@ CATALOG = [
          help="Reply 12/15: when a running-out store's order is under one full cart, the listed families (for example "
               "9cm: 13) are raised a week at a time up to this many weeks at landing until the cart fills. If it "
               "still cannot fill, the store is held. Empty = off."),
+    dict(key="full_cart_fill_scope", group="Minimum order and carts", kind="choice", default="near_out",
+         choices=["near_out", "due"], label="Fill to one full cart: which stores",
+         help="near_out = only stores that are running out. due = every due store with an order (review 12/15)."),
+    dict(key="full_cart_fill_freight", group="Minimum order and carts", kind="bool", default=False,
+         label="Fill to one full cart: also raise an order that is under its freight minimum",
+         help="Review 12/15: an order under the freight minimum is raised a week at a time, up to the same "
+              "weeks at landing, before the store is held."),
+    dict(key="full_cart_fill_second_cart", group="Minimum order and carts", kind="bool", default=False,
+         label="Fill to one full cart: then try two full carts for a one-cart order",
+         help="Review 12/15: a one-cart order is tried at two full carts inside the same weeks at landing."),
+    dict(key="recent_delivery_hold_lift", group="Sell-through gates", kind="map_pct", default={}, min=0.5, max=5, allow_blank=True,
+         label="Recent-delivery hold: lift on today's pace (region|family: multiple)",
+         help="Only used when the hold is measured at pace. Today's pace is multiplied by this before the "
+              "weeks at landing are worked out, for example Western|9cm: 1.57. Empty = no lift."),
     dict(key="sku_max_units_per_store", group="Sell-through gates",
          label="Most units of a product per store per order", kind="map_int", default={}, min=0, max=5000, allow_blank=True,
          help="Jason 12/15: at most 63 Bulbasaur (1015519882) per store per order. Keyed by SKU number; applies to "

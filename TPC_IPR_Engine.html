@@ -562,15 +562,15 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div id="slBanner"></div>
   <div class="xpanel">
-    <div class="xph"><h2>Lift sliders</h2><span class="sub">Demand per week = each store's in-stock pace &times; the slider for its region and product group.</span>
+    <div class="xph"><h2>Lift sliders</h2><span class="sub">Each slider multiplies how fast a store sells when it is in stock. 1.00 = plan on the in-stock pace; 1.50 = plan on 50% more.</span>
       <span class="act" id="slAct"></span></div>
     <div id="slBody"><div class="xempty">Loading sliders&hellip;</div></div>
   </div>
   <div class="xpanel">
-    <div class="xph"><h2>What these sliders would ship</h2><span class="sub" id="slEstSub">Fast estimate. Nothing is saved or ordered.</span>
+    <div class="xph"><h2>Rough estimate of what these sliders would ship</h2><span class="sub" id="slEstSub">Fast estimate. Nothing is saved or ordered.</span>
       <span class="act">
-        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slLimit" checked onchange="xSlEstimate()"> One-cart limit (West 15%, North and South 20%)</label>
-        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slExempt" onchange="xSlEstimate()"> North and South exempt</label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slLimit" checked onchange="xSlEstimate()"> Limit one-cart stores (West 15%, North and South 20%)</label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slExempt" onchange="xSlEstimate()"> No limit for North and South</label>
       </span></div>
     <div id="slEst"><div class="xempty">Preparing the estimate&hellip;</div></div>
   </div>
@@ -6413,10 +6413,14 @@ xRenderLimbo=function(){
    - Purpose: see and set the lift on in-stock pace by region x product group, and read what it would ship.
    - Primary action: move a slider -> the estimate redraws -> Save with a reason. Applies to the NEXT run.
    - Data: GET /api/ipr/sliders, POST /api/ipr/sliders/estimate, PUT /api/ipr/settings/lift_sliders.
-   - States: loading, estimate preparing (polls), error with retry, read-only (not a manager), unsaved, saving.
+   - States: loading, estimate preparing (polls), estimate updating (dimmed), error with retry, read-only
+     (not a manager: "trying out"), unsaved (cell marked, leave is confirmed), saving, saved (toast + reload).
+   - Empty: no change history yet -> "No slider has been changed yet."
+   - Validation: values are kept inside the slider's range and the box shows the kept value; Save needs a reason.
+   - Audit: every save is written to the change log (who, when, old, new, why) and listed under the grid.
    - Permissions: everyone reads and estimates; only manager / admin saves (server enforced).
    - The estimate is not the engine: it is labelled as an estimate and the full run decides. */
-var X_SL={d:null,val:{},saved:{},timer:null,poll:null,busy:false};
+var X_SL={d:null,val:{},saved:{},timer:null,poll:null,busy:false,seq:0};
 var X_SL_REG={Northern:'North',Southern:'South',Western:'West'};
 function xSlKey(r,g){return r+'|'+g;}
 function xSlFix(n){return (Math.round(Number(n)*100)/100).toFixed(2);}
@@ -6424,23 +6428,25 @@ function xSlDirty(){var ks=Object.keys(X_SL.val);for(var i=0;i<ks.length;i++){if
 function xSlHandSet(){var o={};X_SL.d.grid.forEach(function(row){X_SL.d.regions.forEach(function(r){var k=xSlKey(r,row.group),c=row.cells[r];
   if(xSlFix(X_SL.val[k])!==xSlFix(c['default']))o[k]=Number(xSlFix(X_SL.val[k]));});});return o;}
 function xSlSet(k,v,from){
-  var c=X_SL.cell[k];v=Math.max(c.min,Math.min(c.max,Number(v)));if(isNaN(v))return;X_SL.val[k]=v;
-  var a=document.getElementById('slR_'+k),b=document.getElementById('slN_'+k);
-  if(a&&from!=='r')a.value=v;if(b&&from!=='n')b.value=xSlFix(v);
+  var c=X_SL.cell[k],a=document.getElementById('slR_'+k),b=document.getElementById('slN_'+k),raw=Number(v);
+  if(String(v).trim()===''||isNaN(raw)){if(b)b.value=xSlFix(X_SL.val[k]);return;}
+  v=Math.max(c.min,Math.min(c.max,raw));X_SL.val[k]=v;
+  if(v!==raw)toast('This slider goes from '+xSlFix(c.min)+' to '+xSlFix(c.max)+'. Set to '+xSlFix(v)+'.','warning');
+  if(a&&from!=='r')a.value=v;if(b&&(from!=='n'||v!==raw))b.value=xSlFix(v);
   xSlMarks();clearTimeout(X_SL.timer);X_SL.timer=setTimeout(xSlEstimate,250);
 }
 function xSlMarks(){
   Object.keys(X_SL.val).forEach(function(k){var td=document.getElementById('slC_'+k);if(!td)return;
     var ch=xSlFix(X_SL.val[k])!==xSlFix(X_SL.saved[k]),off=xSlFix(X_SL.val[k])!==xSlFix(X_SL.cell[k]['default']);
     td.style.background=ch?'var(--x-warn-bg)':'';
-    var t=document.getElementById('slT_'+k);if(t)t.innerHTML='measured '+xSlFix(X_SL.cell[k]['default'])+(off?' &middot; <b>set by hand</b>':'')+(ch?' &middot; not saved':'');});
+    var t=document.getElementById('slT_'+k);if(t)t.innerHTML='Measured: '+xSlFix(X_SL.cell[k]['default'])+(off?' &middot; <b>set by hand</b>':'')+(ch?' &middot; <span style="color:var(--x-warn-fg)">'+(X_SL.d.can_edit?'not saved':'trying out')+'</span>':'');});
   var act=document.getElementById('slAct');if(!act)return;var d=xSlDirty(),can=X_SL.d.can_edit;
-  act.innerHTML=(d?'<span class="xwhy">Unsaved changes</span> ':'')+
-    '<button class="xbtn xbtn-s xbtn-sm" onclick="xSlReset(false)"'+(d?'':' disabled')+'>Undo changes</button>'+
-    '<button class="xbtn xbtn-s xbtn-sm" onclick="xSlReset(true)" title="Put every slider back to its measured value">Measured values</button>'+
+  act.innerHTML=(d?'<span class="xwhy">'+(can?'Unsaved changes':'Trying out, not saved')+'</span> ':'')+
+    '<button class="xbtn xbtn-s xbtn-sm" onclick="xSlReset(false)"'+(d?'':' disabled')+'>'+(can?'Undo changes':'Back to saved values')+'</button>'+
+    '<button class="xbtn xbtn-s xbtn-sm" onclick="xSlReset(true)" title="Put every slider back to its measured value">Reset all to measured</button>'+
     (can?'<button class="xbtn xbtn-p xbtn-sm" id="slSave" onclick="xSlSave()"'+(d?'':' disabled')+'>Save</button>':'');
 }
-function xSlReset(toDefault){Object.keys(X_SL.val).forEach(function(k){X_SL.val[k]=toDefault?X_SL.cell[k]['default']:X_SL.saved[k];
+function xSlReset(toDefault){if(toDefault&&X_SL.d.can_edit&&xSlDirty()&&!confirm('Put all 21 sliders back to their measured values? Your unsaved changes will be replaced.'))return;Object.keys(X_SL.val).forEach(function(k){X_SL.val[k]=toDefault?X_SL.cell[k]['default']:X_SL.saved[k];
   var a=document.getElementById('slR_'+k),b=document.getElementById('slN_'+k);if(a)a.value=X_SL.val[k];if(b)b.value=xSlFix(X_SL.val[k]);});xSlMarks();xSlEstimate();}
 async function xSlSave(){
   if(X_SL.busy||!xSlDirty())return;
@@ -6448,7 +6454,7 @@ async function xSlSave(){
   var why=prompt('Save '+moves.length+' slider change'+(moves.length>1?'s':'')+':\n'+moves.slice(0,12).join('\n')+(moves.length>12?'\n...':'')+'\n\nWhy? This is recorded with your name. It applies to the next engine run.');
   if(why==null)return;
   if(why.trim().length<5){toast('Give a short reason (at least 5 characters) so the change can be traced.','warning');return;}
-  X_SL.busy=true;var b=document.getElementById('slSave');if(b){b.disabled=true;b.textContent='Saving...';}
+  X_SL.busy=true;var b=document.getElementById('slSave');if(b){b.disabled=true;b.textContent='Saving\u2026';}
   try{await api('/api/ipr/settings/lift_sliders',{method:'PUT',body:JSON.stringify({value:xSlHandSet(),reason:why.trim()})});
     toast('Sliders saved. They apply to the next engine run.','success');X_SL.busy=false;xLoadSl();
   }catch(e){X_SL.busy=false;if(b){b.disabled=false;b.textContent='Save';}toast('Not saved: '+e.message,'danger');}
@@ -6457,15 +6463,18 @@ function xSlPct(v){return v==null?'&mdash;':(Math.round(v*1000)/10)+'%';}
 async function xSlEstimate(){
   var el=document.getElementById('slEst');if(!el||!X_SL.d)return;
   var lim=document.getElementById('slLimit').checked,ex=document.getElementById('slExempt');ex.disabled=!lim;
+  var seq=++X_SL.seq;el.style.opacity='.5';el.setAttribute('aria-busy','true');
+  var done=function(){el.style.opacity='';el.removeAttribute('aria-busy');};
   try{
     var e=await api('/api/ipr/sliders/estimate',{method:'POST',body:JSON.stringify({sliders:xSlHandSet(),one_cart_limit:lim,north_south_exempt:lim&&ex.checked})});
+    if(seq!==X_SL.seq)return;done();
     if(e.status!=='ready'){el.innerHTML='<div class="xempty">Preparing the estimate from sales and deliveries. This takes about a minute the first time&hellip;</div>';
       clearTimeout(X_SL.poll);X_SL.poll=setTimeout(function(){if(document.getElementById('screen-xsl').classList.contains('active'))xSlEstimate();},4000);return;}
     var t=e.total,regs=['North','South','West'];
-    var row=function(n,r,b){return '<tr'+(b?' style="font-weight:700"':'')+'><td>'+n+'</td><td class="r">'+xN(r.stores)+'</td><td class="r">'+xN(r.carts)+'</td><td class="r">'+xN(r.units)+'</td><td class="r">'+xUsdFull(r.wholesale)+'</td><td class="r">'+xN(r.one_cart_stops)+' ('+xSlPct(r.one_cart_share)+')</td><td class="r">'+xSlPct(r.freight_pct)+'</td><td class="r">'+(r.median_weeks_at_landing==null?'&mdash;':r.median_weeks_at_landing)+'</td></tr>';};
-    var h='<div class="xbanner warn" style="margin:12px 16px 0"><i class="bi bi-info-circle"></i><span><b>This is an estimate, not the order.</b> It answers at once by leaving out shelf pairing, product restrictions, orders on the road and approved store requests. In testing the full engine run shipped less than this. Run the engine to get the real order.</span></div>'+
-      '<div class="xscroll"><table class="xdata"><thead><tr><th>Region</th><th class="r">Stores</th><th class="r">Carts</th><th class="r">Units</th><th class="r">Wholesale</th><th class="r">One-cart stops (share of carts)</th><th class="r">Freight share</th><th class="r">Median weeks at landing</th></tr></thead><tbody>'+
-      regs.map(function(r){return row(r,e.by_region[r]);}).join('')+row('All regions',t,true)+'</tbody></table></div>';
+    var row=function(n,r,b){return '<tr'+(b?' class="tot"':'')+'><td>'+n+'</td><td class="r">'+xN(r.stores)+'</td><td class="r">'+xN(r.carts)+'</td><td class="r">'+xN(r.units)+'</td><td class="r">'+xUsdFull(r.wholesale)+'</td><td class="r">'+xN(r.one_cart_stops)+' ('+xSlPct(r.one_cart_share)+')</td><td class="r">'+xSlPct(r.freight_pct)+'</td><td class="r">'+(r.median_weeks_at_landing==null?'&mdash;':r.median_weeks_at_landing)+'</td></tr>';};
+    var h='<div class="xbanner warn" style="margin:12px 16px 0"><i class="bi bi-info-circle"></i><span><b>Rough estimate only. In testing it was off from the real order by as much as double.</b> It answers at once by leaving out shelf pairing, product restrictions, orders on the road and approved store requests. Use it to see which way a slider moves the order; run the engine for the real stores, carts and dollars.</span></div>'+
+      '<div class="xscroll"><table class="xdata"><thead><tr><th>Region</th><th class="r">Stores</th><th class="r">Carts</th><th class="r">Units</th><th class="r">Wholesale</th><th class="r">Stores with one cart (share of carts)</th><th class="r">Freight as % of dollars</th><th class="r">Weeks of stock on arrival (typical store)</th></tr></thead><tbody>'+
+      regs.map(function(r){return row(r,e.by_region[r]);}).join('')+row('All regions (rough)',t,true)+'</tbody></table></div>';
     var held=e.held||{},hk=Object.keys(held).sort(function(a,b){return held[b]-held[a];});
     h+='<div class="xgrid2" style="padding:14px 16px"><div><div style="font-weight:700;font-size:13px;margin-bottom:6px">Stores not on the order, and why</div><table class="xdata"><tbody>'+
       hk.map(function(k){return '<tr><td>'+escH(k.charAt(0).toUpperCase()+k.slice(1))+'</td><td class="r">'+xN(held[k])+'</td></tr>';}).join('')+
@@ -6475,9 +6484,9 @@ async function xSlEstimate(){
       X_SL.d.grid.map(function(g){var x=(e.dc||{})[g.group];return x?'<tr><td>'+escH(g.label)+'</td><td class="r">'+xN(x.available)+'</td><td class="r">'+xN(x.left)+'</td></tr>':'';}).join('')+'</tbody></table></div></div>';
     el.innerHTML=h;
     Object.keys(e.implied||{}).forEach(function(k){var s=document.getElementById('slI_'+k),v=e.implied[k];
-      if(s)s.innerHTML=v.vs_raw==null?'':'= '+xSlFix(v.vs_raw)+'&times; today&rsquo;s raw pace ('+xN(v.demand)+' a week)';
+      if(s)s.innerHTML=v.vs_raw==null?'':'= '+xSlFix(v.vs_raw)+' times actual sales in the last 3 weeks ('+xN(v.demand)+' a week)'+(v.vs_raw>=3?' <i class="bi bi-exclamation-triangle"></i> very high':'');
       if(s)s.style.color=(v.vs_raw!=null&&v.vs_raw>=3)?'var(--x-bad-fg)':'';});
-  }catch(err){el.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not estimate: '+escH(err.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xSlEstimate()">Try again</button></span></div>';}
+  }catch(err){if(seq!==X_SL.seq)return;done();el.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not estimate: '+escH(err.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xSlEstimate()">Try again</button></span></div>';}
 }
 async function xLoadSl(){
   var el=document.getElementById('slBody');if(!el)return;
@@ -6485,8 +6494,8 @@ async function xLoadSl(){
     var d=await api('/api/ipr/sliders');X_SL.d=d;X_SL.val={};X_SL.saved={};X_SL.cell={};
     var bn=document.getElementById('slBanner'),es=d.estimate||{};
     bn.innerHTML=(d.demand_mode==='slider'?'<div class="xbanner ok"><i class="bi bi-check-circle"></i><span>The engine writes orders from these sliders.</span></div>'
-      :'<div class="xbanner info"><i class="bi bi-info-circle"></i><span><b>The engine is not using sliders yet.</b> Orders are still written from the engine&rsquo;s own demand estimate. Moving a slider here changes the estimate below; a saved value takes effect only once demand is switched to the sliders in Policies.</span></div>')+
-      (d.can_edit?'':'<div class="xbanner info"><i class="bi bi-lock"></i><span>You can move sliders to see the estimate. Only the IPR manager can save them.</span></div>');
+      :'<div class="xbanner info"><i class="bi bi-info-circle"></i><span><b>Not live yet.</b> Saved sliders do nothing until demand is switched to sliders in Policies. Until then orders are written from the engine&rsquo;s own demand estimate, and moving a slider only changes the rough estimate below.</span></div>')+
+      (d.can_edit?'':'<div class="xbanner info"><i class="bi bi-lock"></i><span>You can move sliders to try them out. Only an IPR manager or admin can save.</span></div>');
     var sub=document.getElementById('slEstSub');
     if(sub&&es.ship_week)sub.innerHTML='Fast estimate for ship week '+xDate(es.ship_week)+', landing '+xDate(es.landing)+'. In-stock pace from '+xDate(es.pace_window[0])+' to '+xDate(es.pace_window[1])+'. Nothing is saved or ordered.';
     var h='<div class="xscroll"><table class="xdata"><thead><tr><th>Product group</th>'+d.regions.map(function(r){return '<th>'+X_SL_REG[r]+'</th>';}).join('')+'</tr></thead><tbody>';
@@ -6497,7 +6506,7 @@ async function xLoadSl(){
           '<input type="range" id="slR_'+k+'" min="'+c.min+'" max="'+c.max+'" step="0.01" value="'+c.value+'" style="flex:1;min-width:110px" aria-label="'+escH(row.label+' '+X_SL_REG[r])+'" oninput="xSlSet(\''+k+'\',this.value,\'r\')">'+
           '<input type="number" class="xinput" id="slN_'+k+'" min="'+c.min+'" max="'+c.max+'" step="0.01" value="'+xSlFix(c.value)+'" style="width:76px" aria-label="'+escH(row.label+' '+X_SL_REG[r]+' value')+'" onchange="xSlSet(\''+k+'\',this.value,\'n\')"></div>'+
           '<div class="xwhy" id="slT_'+k+'"></div><div class="xwhy" id="slI_'+k+'"></div></td>';}).join('')+'</tr>';});
-    el.innerHTML=h+'</tbody></table></div><div class="xwhy" style="padding:8px 16px 12px">Range '+xSlFix(d.grid[0].cells[d.regions[0]].min)+' to 3.00 (H2O 2.00), or up to the measured value where that is higher. &ldquo;Measured&rdquo; is last January&rsquo;s in-stock selling against in-stock selling now. A red line means the slider implies three times today&rsquo;s raw pace or more.</div>';
+    el.innerHTML=h+'</tbody></table></div><div class="xwhy" style="padding:8px 16px 12px">Range '+xSlFix(d.grid[0].cells[d.regions[0]].min)+' to 3.00 (H2O 2.00), or up to the measured value where that is higher. &ldquo;Measured&rdquo; is last January&rsquo;s in-stock selling against in-stock selling now. A red line marked &ldquo;very high&rdquo; means the slider plans on three times actual recent sales or more. Actual sales include weeks a store was out of stock, so the line can be above the slider.</div>';
     xSlMarks();
     var hi=document.getElementById('slHist'),hs=d.history||[];
     hi.innerHTML=hs.length?'<div class="xscroll"><table class="xdata"><thead><tr><th>When</th><th>Who</th><th>Change</th><th>Why</th></tr></thead><tbody>'+hs.map(function(x){
@@ -6508,8 +6517,12 @@ async function xLoadSl(){
   }catch(e){el.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not load the sliders: '+escH(e.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadSl()">Try again</button></span></div>';}
 }
 if(typeof X_V2!=='undefined'&&X_V2.indexOf('xsl')<0)X_V2.push('xsl');
-var _xGoSl=xGo;xGo=function(n){_xGoSl(n);if(n==='xsl')xLoadSl();};
-window.addEventListener('beforeunload',function(e){if(X_SL.d&&xSlDirty()){e.preventDefault();e.returnValue='';}});
+var _xGoSl=xGo;xGo=function(n){
+  var sc=document.getElementById('screen-xsl'),here=sc&&sc.classList.contains('active'),dirty=X_SL.d&&X_SL.d.can_edit&&xSlDirty();
+  if(here&&n==='xsl')return;
+  if(here&&dirty&&!confirm('You have slider changes that are not saved. Leave without saving?'))return;
+  _xGoSl(n);if(n==='xsl')xLoadSl();};
+window.addEventListener('beforeunload',function(e){if(X_SL.d&&X_SL.d.can_edit&&xSlDirty()){e.preventDefault();e.returnValue='';}});
 </script>
 
 </body>

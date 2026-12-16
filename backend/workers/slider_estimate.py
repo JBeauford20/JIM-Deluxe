@@ -27,7 +27,7 @@ CEILING_DEFAULT = 10
 UNIT_CAP = {"H2O": 36, "Terrarium": 12}          # about 2 trays per family per store (fixed limit)
 LANE = {"Northern": 176.0, "Southern": 182.0, "Western": 267.0}
 LEDGER_DAYS = 90             # on-hand = deliveries less sales over this many days, capped by the DTS balance
-TRAY_MIN_SHARE = 0.35        # a tray ships when at least this share of it is needed (engine rule)
+TRAY_MIN_SHARE = 0.5         # soil product: nearest whole tray (engine rule); H2O and Terrarium round down
 MIX_WEEKS = 13               # the store's own product mix is read from this many weeks of sales
 SUB_TRAYS = 2                # a product the store has never sold ships at most this many trays
 SLIDER_GROUPS = ["9cm", "12cm Standard", "12cm Canopy", "12cm Collector", "17cm", "H2O", "Terrarium"]
@@ -162,7 +162,7 @@ def _trays(p, units, base):
             continue
         for sku, share, cap in p["items"].get(g, ()):
             k = base["skus"][sku]
-            t = int(math.floor(u * share / k["upt"] + (1 - TRAY_MIN_SHARE)))
+            t = int(u * share // k["upt"]) if g in UNIT_CAP else int(math.floor(u * share / k["upt"] + (1 - TRAY_MIN_SHARE)))
             if cap is not None:
                 t = min(t, cap)
             if t > 0:
