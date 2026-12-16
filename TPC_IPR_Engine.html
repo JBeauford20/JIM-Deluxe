@@ -317,7 +317,7 @@ body{background:var(--x-bg);}
       <div class="xcmenu" id="xCMenu" role="menu" hidden onclick="if(event.target.closest('.nl'))xCloseClassic()">
         <button type="button" class="xmi" role="menuitem" data-x="xpol" data-l="Policies" title="The rules the engine follows" onclick="xGo('xpol')"><i class="bi bi-sliders"></i>Policies</button>
         <button type="button" class="xmi" role="menuitem" data-x="xsl" data-l="Lift sliders" title="The lift on each store's in-stock pace, by region and product group, and what it would ship" onclick="xGo('xsl')"><i class="bi bi-toggles"></i>Lift sliders</button>
-        <button type="button" class="xmi" role="menuitem" data-x="exc" data-l="Exceptions" title="Stores and lines the engine held or changed" onclick="xGo('exc')"><i class="bi bi-exclamation-triangle"></i>Exceptions <span class="xbadge zero" id="xExcBadge">0</span></button>
+        <button type="button" class="xmi" role="menuitem" data-x="exc" data-l="Exceptions" title="Stores and lines the engine held or changed" onclick="xGo('exc')"><i class="bi bi-exclamation-triangle"></i>Exceptions</button>
         <div class="xcm-d"></div>
         <button type="button" class="xmi" role="menuitem" onclick="window.open('/dsm','_blank')" title="Store lookup, visits and alerts for District Sales Managers (Sec 26)"><i class="bi bi-box-arrow-up-right"></i>DSM Portal</button>
         <div class="xcm-d"></div>
@@ -584,14 +584,14 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Policies</h2><span class="sub">The rules the engine runs on. A change applies to the next engine run; runs already made are not changed.</span>
-      <span class="act"><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Find a policy: 14c or a word" aria-label="Find a policy by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
+      <span class="act"><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
     <div id="polBody"><div class="xempty">Loading policies&hellip;</div></div>
   </div>
   <div class="xpanel">
     <div class="xph"><h2>Change history</h2><span class="sub">Every policy change. Open &ldquo;More details&rdquo; for the full values and the reason.</span></div>
     <div id="polHist"><div class="xempty">Loading&hellip;</div></div>
   </div>
-  <dialog id="polDlg" aria-labelledby="polDlgT" style="border:1px solid var(--x-border);border-radius:10px;padding:0;max-width:600px;width:92vw">
+  <dialog id="polDlg" aria-labelledby="polDlgT" onclick="if(event.target===this)this.close()" style="border:1px solid var(--x-border);border-radius:10px;padding:0;max-width:600px;width:92vw">
     <div class="xph"><h2 id="polDlgT" style="font-size:15px">Policy change</h2><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="document.getElementById('polDlg').close()">Close</button></span></div>
     <div id="polDlgB" style="padding:14px 16px;font-size:13px"></div>
   </dialog>
@@ -5564,30 +5564,44 @@ async function xPolSave(key,useDefault){
 }
 function xPolCode(gi,si){var a='abcdefghijklmnopqrstuvwxyz';return (gi+1)+(si<26?a[si]:a[Math.floor(si/26)-1]+a[si%26]);}
 function xPolFind(q){
-  q=String(q||'').trim().toLowerCase();var any=false;
+  q=String(q||'').trim().toLowerCase();var any=false,codes=Object.keys(X_POL.code||{}).map(function(k){return X_POL.code[k];});
+  var isCode=/^\d+[a-z]{0,2}$/.test(q)&&codes.some(function(c){return c===q||(/^\d+$/.test(q)&&c.replace(/[a-z]+$/,'')===q);});
   document.querySelectorAll('#polBody .polGrp').forEach(function(g){var n=0;
-    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),isCode=/^\d+[a-z]{0,2}$/.test(q),code=d.split(' ')[0],ok=!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0);tr.style.display=ok?'':'none';if(ok)n++;});
+    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),code=d.split(' ')[0],ok=!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0);tr.style.display=ok?'':'none';if(ok)n++;});
     g.style.display=n?'':'none';if(n)any=true;});
   var no=document.getElementById('polNone');if(no)no.style.display=any?'none':'';
 }
+function xPolDiff(r){
+  var o=r.old,n=r['new'],f=function(v){return xPolShort(xPolFmt(r.kind,v),22);};
+  if(o&&n&&typeof o==='object'&&typeof n==='object'&&!Array.isArray(o)&&!Array.isArray(n)){
+    var ks=Object.keys(o).concat(Object.keys(n)).filter(function(k,i,a){return a.indexOf(k)===i&&JSON.stringify(o[k])!==JSON.stringify(n[k]);});
+    var pc=/pct$/.test(r.kind||''),v1=function(v){return v==null?'blank':(pc?xPolPct(v)+'%':String(v));};
+    if(ks.length===1)return escH(xPolShort(ks[0],18))+': '+escH(v1(o[ks[0]]))+' &rarr; <b>'+escH(v1(n[ks[0]]))+'</b>';
+    if(ks.length>1)return '<b>'+ks.length+' values changed</b>';}
+  if(Array.isArray(o)&&Array.isArray(n)&&f(o)===f(n))return '<b>list changed</b> ('+o.length+' &rarr; '+n.length+' items)';
+  return escH(f(o))+' &rarr; <b>'+escH(f(n))+'</b>';
+}
+function xPolWhen(at,time){var d=new Date(at);if(isNaN(d))return escH(String(at));
+  return escH(time?d.toLocaleString('en-US',{weekday:'short',month:'numeric',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'})+' CT'
+    :d.toLocaleDateString('en-US',{weekday:'short',month:'numeric',day:'numeric',timeZone:'America/Chicago'}));}
 function xPolShort(t,n){t=String(t);return t.length>n?t.slice(0,n-1)+'\u2026':t;}
 function xPolHist(all){
   var hi=document.getElementById('polHist'),rows=X_POL.hist||[];if(!hi)return;
   if(!rows.length){hi.innerHTML='<div class="xempty">No policy has been changed from this screen yet.</div>';return;}
   var show=all?rows:rows.slice(0,12);
-  hi.innerHTML='<div class="xscroll"><table class="xdata xsmall"><thead><tr><th>When</th><th>Who</th><th>Policy</th><th>Change</th><th></th></tr></thead><tbody>'+
+  hi.innerHTML='<div class="xscroll"><table class="xdata xsmall"><thead><tr><th>When</th><th>Who</th><th>Policy</th><th>Change</th><th><span class="visually-hidden">Details</span></th></tr></thead><tbody>'+
     show.map(function(r,i){var c=(X_POL.code||{})[r.key];
-      return '<tr><td style="white-space:nowrap;padding:4px 10px">'+xDate(r.at)+'</td><td style="white-space:nowrap;padding:4px 10px">'+escH(String(r.by||'').split('@')[0])+'</td>'+
-        '<td style="padding:4px 10px">'+(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+escH(xPolShort(r.label,60))+'</td>'+
-        '<td style="padding:4px 10px">'+escH(xPolShort(xPolFmt(r.kind,r.old),22))+' &rarr; <b>'+escH(xPolShort(xPolFmt(r.kind,r.new),22))+'</b></td>'+
-        '<td class="r" style="padding:4px 10px"><button class="xbtn xbtn-s xbtn-sm" onclick="xPolMore('+i+')">More details</button></td></tr>';}).join('')+'</tbody></table></div>'+
-    (rows.length>show.length?'<div style="padding:8px 16px 12px"><button class="xbtn xbtn-s xbtn-sm" onclick="xPolHist(true)">Show all '+rows.length+' changes</button></div>':'');
+      return '<tr><td style="white-space:nowrap;padding:4px 10px">'+xPolWhen(r.at)+'</td><td style="white-space:nowrap;padding:4px 10px">'+escH(String(r.by||'').split('@')[0])+'</td>'+
+        '<td style="padding:4px 10px">'+(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+escH(xPolShort(r.label||r.key,60))+'</td>'+
+        '<td style="padding:4px 10px">'+xPolDiff(r)+'</td>'+
+        '<td class="r" style="padding:4px 10px"><button class="xbtn xbtn-s xbtn-sm" aria-label="More details'+(c?', policy '+c:'')+'" onclick="xPolMore('+i+')">More details</button></td></tr>';}).join('')+'</tbody></table></div>'+
+    (rows.length>show.length?'<div style="padding:8px 16px 12px"><button class="xbtn xbtn-s xbtn-sm" onclick="xPolHist(true)">Show the latest '+rows.length+' changes</button></div>':'');
 }
 function xPolMore(i){
   var r=(X_POL.hist||[])[i],dl=document.getElementById('polDlg'),b=document.getElementById('polDlgB');if(!r||!dl)return;
-  var c=(X_POL.code||{})[r.key],when=new Date(r.at),ws=isNaN(when)?String(r.at):when.toLocaleString();
+  var c=(X_POL.code||{})[r.key];
   var row=function(k,v){return '<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--x-rule)"><div class="xmuted" style="width:70px;flex:none">'+k+'</div><div style="overflow-wrap:anywhere;white-space:pre-wrap;min-width:0">'+v+'</div></div>';};
-  b.innerHTML=row('Policy',(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+'<b>'+escH(r.label)+'</b>')+row('When',escH(ws))+row('Who',escH(r.by||''))+
+  b.innerHTML=row('Policy',(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+'<b>'+escH(r.label||r.key)+'</b>')+row('When',xPolWhen(r.at,true))+row('Who',escH(r.by||''))+
     row('From',escH(xPolFmt(r.kind,r.old))+(r.was_default?' <span class="xwhy">(built-in default)</span>':''))+row('To','<b>'+escH(xPolFmt(r.kind,r['new']))+'</b>')+
     row('Why',r.reason?escH(r.reason):'<span class="xmuted">No reason was recorded.</span>');
   if(dl.showModal)dl.showModal();else dl.setAttribute('open','');
@@ -5608,7 +5622,7 @@ async function xLoadPol(){
             '<td class="r" style="white-space:nowrap">'+(dis?'':'<button class="xbtn xbtn-p xbtn-sm" id="polSave_'+escH(s.key)+'" disabled onclick="xPolSave(\''+escH(s.key)+'\')">Save</button>'+
               (same?'':' <button class="xbtn xbtn-s xbtn-sm" title="Built-in default: '+escH(xPolFmt(s.kind,s.default))+'" onclick="xPolSave(\''+escH(s.key)+'\',true)">Use default</button>'))+'</td></tr>';}).join('')+
         '</tbody></table></div></div>';});
-    h+='<div class="xempty" id="polNone" style="display:none">No policy matches. Try a number like 3b or one word.</div>';
+    h+='<div class="xempty" id="polNone" role="status" style="display:none">No policy matches. Try a number like 3b or one word.</div>';
     var adv=d.advanced||[];
     if(adv.length)h+='<details style="border-top:1px solid var(--x-border)"><summary class="xph" style="cursor:pointer"><b>Advanced settings ('+xN(adv.length)+')</b> <span class="xwhy">read only here: scoring weights, per-SKU freshness, store rule definitions</span></summary><div class="xscroll"><table class="xdata"><thead><tr><th>Setting</th><th>Value</th><th>Source</th></tr></thead><tbody>'+
       adv.map(function(r){var v=r.value,vs=typeof v==='object'?JSON.stringify(v):String(v);if(vs.length>160)vs=vs.slice(0,160)+'...';
@@ -5618,7 +5632,7 @@ async function xLoadPol(){
   if(!hi)return;
   try{
     var rows=await api('/api/ipr/settings/history?limit=60');X_POL.hist=rows;xPolHist(false);
-  }catch(e){hi.innerHTML='<div class="xempty">Change history did not load: '+escH(e.message)+'</div>';}
+  }catch(e){hi.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Change history did not load: '+escH(e.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadPol()">Try again</button></span></div>';}
 }
 
 /* The Approvals queue changes while a tab sits open (someone else submits or approves), so
