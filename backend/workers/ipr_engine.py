@@ -932,6 +932,13 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # are not a reason to send more. Climb-itt accessories: at most acc_max boxes per SKU per
     # store. 0 = no limit. Directed shipments and approved scenario floors are not limited here.
     ht_max = int(float(S.get("h2o_terrarium_max_trays", 2) or 0))
+    # h2o_terrarium_strict_limit: the limit holds even with full-price sales (review 12/16: "keep 2 trays"),
+    # which also stops the per-store limit being skipped. h2o_terrarium_window_weeks_by_family {family: weeks}.
+    _ht_strict = bool(S.get("h2o_terrarium_strict_limit", False))
+    _ht_win_f = {str(k): float(v) for k, v in (S.get("h2o_terrarium_window_weeks_by_family") or {}).items() if v}
+
+    def ht_win(fam):
+        return _ht_win_f.get(fam) or float(S["h2o_terrarium_window_weeks"])
     ht_fp_share = float(S.get("h2o_terrarium_fullprice_share", 0.8) or 0.8)
     acc_max = int(float(S.get("climbitt_accessory_max_boxes", 1) or 0))
     fam_tray_limit = {}
@@ -1458,7 +1465,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if not l["plannable"]:
             trays = 0                                                     # objective-only line
         elif l["family"] in H2O_TERR_FAMILIES:                           # §17 tray control
-            win = float(S["h2o_terrarium_window_weeks"])
+            win = ht_win(l["family"])
             cap = max(0.0, l["fc"] * win - l["oh_adj"] - l["inbound"])
             if need > cap:
                 need, cap_note = cap, f"capped at {int(win)}-wk demand ({cap:.0f}u)"
@@ -1471,7 +1478,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         l.pop("trays_before_tray_cap", None)
         if l["family"] in H2O_TERR_FAMILIES and ht_max > 0:
             _fp = float(l.get("fp_rate") or 0.0)
-            l["tray_cap"] = max(ht_max, int((_fp * cov) // l["upt"]))
+            l["tray_cap"] = ht_max if _ht_strict else max(ht_max, int((_fp * cov) // l["upt"]))
             _why = (f"H2O/Terrarium limit {l['tray_cap']} trays (full-price sales {_fp:.1f}u/wk over "
                     f"{cov:g} wks)" if l["tray_cap"] > ht_max else
                     f"H2O/Terrarium limit {ht_max} trays — full-price sales {_fp:.1f}u/wk do not support more")
@@ -1867,7 +1874,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             if is_plannable and _scn_store(_a, store_id) and _scn_sku(_a, sku_id):
                 req_t = int(float(_a["value_numeric"] or 0) * tps)
                 if fam in H2O_TERR_FAMILIES:
-                    _win = float(S["h2o_terrarium_window_weeks"])
+                    _win = ht_win(fam)
                     hard = int(max(0.0, fc * _win - oh_adj - inbound) // upt)
                 else:
                     hard = int((fc * max_cover_wk) // upt)
@@ -2483,13 +2490,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # ══ 5. FAMILY GRADES + MATURE-DELIVERY CONVERSION GATES (§6, §11, §24) ═══
     fam_vel, fam_sales, fam_cohort = defaultdict(float), defaultdict(float), defaultdict(float)
     fam_lastdel = defaultdict(lambda: None)
+    _fv, _fs, _fc = defaultdict(list), defaultdict(list), defaultdict(list)
     for l in lines.values():
         k = (l["store_id"], l["family"])
-        fam_vel[k] += l["fc"]
-        fam_sales[k] += l["sales13"]
-        fam_cohort[k] += l["cohort"]
+        _fv[k].append(l["fc"])
+        _fs[k].append(l["sales13"])
+        _fc[k].append(l["cohort"])
         if l["last_del"] and (fam_lastdel[k] is None or l["last_del"] > fam_lastdel[k]):
             fam_lastdel[k] = l["last_del"]
+    # math.fsum: the same total whatever order the lines come in (run-to-run differences, review 12/16)
+    for k in _fv:
+        fam_vel[k], fam_sales[k], fam_cohort[k] = math.fsum(_fv[k]), math.fsum(_fs[k]), math.fsum(_fc[k])
     by_family = defaultdict(list)
     for (s, f), v in fam_vel.items():
         by_family[f].append((v, s))
@@ -2529,20 +2540,38 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # or every line hits its cap (freshness window / sell-through cover limit). Never adds trays
     # beyond forecast. Stores that still cannot fill a cart are pushed by the floor below.
     def shelf_equiv(ls):
-        by = defaultdict(float)
+        by = []
         for x in ls:
             if x["trays"] > 0 and x["plannable"]:
                 pk = pack[x["sku_id"]]
-                by[pk["profile_id"]] += x["trays"] / max(1, int(pk["trays_per_shelf"]))
-        return sum(by.values())
+                by.append(x["trays"] / max(1, int(pk["trays_per_shelf"])))
+        return math.fsum(by)
     fill_target = min_cart_fill * CART_SHELVES * max(1, min_full_carts)
+    _ft = fill_target - 1e-9                     # full-cart test with a hair of tolerance (review 12/16)
+    _old_ext = bool(S.get("fill_to_cart_extension", True))
     by_store = defaultdict(list)
     for l in lines.values():
         if l["plannable"]:
             by_store[l["store_id"]].append(l)
+    # Low-volume ceiling by store grade (review 12/16). family_ceiling_weeks_by_grade {grade: weeks}.
+    # With family_ceiling_cart_weeks_plus > 0 the grade's weeks are the most allowed and the ceiling is
+    # max(family ceiling, weeks one full cart lasts at this store + that many weeks).
+    _ceil_g = {str(k): float(v) for k, v in (S.get("family_ceiling_weeks_by_grade") or {}).items() if v}
+    _ceil_plus = float(S.get("family_ceiling_cart_weeks_plus", 0) or 0)
+    _wpc = {}
+
+    def grade_ceiling(st_id):
+        cap = _ceil_g.get(store_cadence(st_id)[0]) if _ceil_g else None
+        if not cap or _ceil_plus <= 0:
+            return cap
+        if st_id not in _wpc:
+            spw = math.fsum(x["fc"] / max(1, x["upt"]) / max(1, int(pack[x["sku_id"]]["trays_per_shelf"]))
+                            for x in by_store.get(st_id, ()) if (x.get("fc") or 0) > 0 and x["sku_id"] in pack)
+            _wpc[st_id] = (min_cart_fill * CART_SHELVES / spw) if spw > 0 else 0.0
+        return min(cap, max(fam_ceiling_wk, _wpc[st_id] + _ceil_plus))
     extended = {}
     for st_id, ls in by_store.items():
-        if min_full_carts <= 0:
+        if min_full_carts <= 0 or not _old_ext:   # fill_to_cart_extension off: the full-cart fill does this job
             continue
         if st_id in store_due:
             is_due = store_due[st_id][0]
@@ -2551,17 +2580,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                                 st_id in crit_stores)[0]
         if not is_due:
             continue
-        if shelf_equiv(ls) >= fill_target:
+        if shelf_equiv(ls) >= _ft:
             continue
         for extra in range(1, 13):
             for x in ls:
                 x["cov_extra"] = extra
                 size_line(x)
-            if shelf_equiv(ls) >= fill_target or all(
+            if shelf_equiv(ls) >= _ft or all(
                     x["cover_wk"] < 1 or x["cover_wk"] >= min(max_cover_wk, fresh_of.get(x["sku_id"], fresh_days) / 7.0) - 1e-9
                     for x in ls):
                 break
-        if shelf_equiv(ls) >= fill_target:
+        if shelf_equiv(ls) >= _ft:
             extended[st_id] = extra
         else:                                   # cannot fill a cart inside the caps: revert
             for x in ls:
@@ -2586,8 +2615,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     if fam_ceiling_wk > 0:
         _lift = float(S.get("forward_demand_lift", 1.0) or 1.0)
         _basis = str(S.get("family_ceiling_rate", "unlifted") or "unlifted").lower()
-        _ceil_g = {str(k): float(v) for k, v in (S.get("family_ceiling_weeks_by_grade") or {}).items() if v}
         fam_ceil["weeks_by_grade"] = _ceil_g
+        fam_ceil["cart_weeks_plus"] = _ceil_plus
         _grp = defaultdict(list)
         for l in lines.values():
             if (l["plannable"] and not l.get("directed_trays") and not l.get("accessory")
@@ -2615,7 +2644,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 continue
             _xr, _xs = _off.get((_st, _fam), (0.0, 0.0))
             closed = fam_floor_wk > 0 and (stock + _xs) / (r_tot + _xr) >= fam_floor_wk
-            _cw = _ceil_g.get(store_cadence(_st)[0], fam_ceiling_wk) if _ceil_g else fam_ceiling_wk
+            _cw = grade_ceiling(_st) or fam_ceiling_wk
             room = 0.0 if closed else max(0.0, _cw * (r_tot + _xr) - (stock + _xs))
             before = sum(l["trays"] for l in ls)
             for l in ls:
@@ -2781,12 +2810,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 n = n or _ncarts(shelf_equiv(ls))
                 rate = (_f_store.get(str(st_id))
                         or _f_lane.get((stores.get(st_id) or {}).get("region")) or 240.0)
-                val = sum(l["trays"] * l["upt"] * usd(l) for l in ls if l["plannable"])
-                return val >= (rate + _f_extra * max(0, n - 1)) / _f_pct
+                val = math.fsum(l["trays"] * l["upt"] * usd(l) for l in ls if l["plannable"])
+                return val >= (rate + _f_extra * max(0, n - 1)) / _f_pct - 1e-6
 
             def _raise(st_id, ls, done):
                 cand = defaultdict(list)
-                _gw = float((S.get("family_ceiling_weeks_by_grade") or {}).get(store_cadence(st_id)[0]) or 0)
+                _gw = grade_ceiling(st_id) or 0
                 for l in ls:
                     _w = fcf.get(_root(l["family"]), fcf.get(l["family"]))
                     if _w and _gw:                       # the grade's own ceiling replaces the family's
@@ -2838,10 +2867,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if _se <= 0:
                     continue
                 _u0 = sum(l["trays"] * l["upt"] for l in ls)
-                if _se < fill_target or not _frt_ok(st_id, ls):
-                    _was_short = _se < fill_target
+                if _se < _ft or not _frt_ok(st_id, ls):
+                    _was_short = _se < _ft
                     near_fill["full_cart_tried"] += 1
-                    _ok = _raise(st_id, ls, lambda: shelf_equiv(ls) >= fill_target and _frt_ok(st_id, ls))
+                    _ok = _raise(st_id, ls, lambda: shelf_equiv(ls) >= _ft and _frt_ok(st_id, ls))
                     if _ok:
                         near_fill["full_cart_stores"] += 1
                         near_fill["freight_filled"] += 0 if _was_short else 1
@@ -2852,7 +2881,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 if _ff_two and _one <= _se < 2 * _one:      # one full cart, with or without a part second cart
                     _u1 = sum(l["trays"] * l["upt"] for l in ls)
                     near_fill["second_cart_tried"] += 1
-                    if _raise(st_id, ls, lambda: shelf_equiv(ls) >= 2 * _one and _frt_ok(st_id, ls, 2)):
+                    if _raise(st_id, ls, lambda: shelf_equiv(ls) >= 2 * _one - 1e-9 and _frt_ok(st_id, ls, 2)):
                         near_fill["second_cart_stores"] += 1
                         near_fill["second_cart_units_added"] += sum(l["trays"] * l["upt"] for l in ls) - _u1
             if _ff_two or _ff_frt:
@@ -3696,7 +3725,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 w = max(float(_wos_set.get(g) or _wos_def.get(g, 6)), sell_down_wk(l))
                 w = min(w, fresh_of.get(l["sku_id"], fresh_days) / 7.0)
                 if l["family"] in H2O_TERR_FAMILIES:
-                    w = min(w, float(S["h2o_terrarium_window_weeks"]))
+                    w = min(w, ht_win(l["family"]))
                 if l["conf"] == "UNUSABLE":
                     w = min(w, 4.0)             # §5: unreliable inventory keeps a tight ceiling
                 if l.get("oh_conflict"):
@@ -4506,7 +4535,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         n = len(o["carts"])
         if fr_pct <= 0 or not n or (store_id in directed_stores and not fr_directed):
             return False
-        return sum(c["wholesale_value"] for c in o["carts"]) < order_freight(store_id, n) / fr_pct
+        return math.fsum(c["wholesale_value"] for c in o["carts"]) < order_freight(store_id, n) / fr_pct - 1e-6
     for store_id in sorted(orders):
         if min_full_carts <= 0 and fr_pct <= 0:
             break
@@ -5072,7 +5101,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             w = max(float(_wos_m.get(l.get("grade"), 6)), sell_down_wk(l))
             w = min(w, fresh_of.get(l["sku_id"], fresh_days) / 7.0)
             if l["family"] in H2O_TERR_FAMILIES:
-                w = min(w, float(S["h2o_terrarium_window_weeks"]))
+                w = min(w, ht_win(l["family"]))
             if l.get("conf") == "UNUSABLE":
                 w = min(w, 4.0)
             if l.get("oh_conflict"):
