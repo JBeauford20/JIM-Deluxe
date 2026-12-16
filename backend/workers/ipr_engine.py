@@ -2524,10 +2524,16 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # >= cadence x 7 - 3 days, or any line is Critical risk. Not due -> no order this week.
     store_due = {}
     crit_stores = {l["store_id"] for l in lines.values() if l["risk"] == "Critical"}
+    # due_trigger (review 12/16): "cadence" = due by delivery cadence, as before. "need" = cadence is a
+    # readout only; a store becomes due only when the running-out step finds a group under the near-out
+    # weeks that the DC can supply (needs near_out_fill_weeks > 0).
+    _due_need = str(S.get("due_trigger", "cadence") or "cadence").lower() == "need"
+    cadence_due = {}
     for st_id in {l["store_id"] for l in lines.values() if l["trays"] > 0}:
         cg, cw = store_cadence(st_id)
         due, nxt = due_status(store_last_del.get(st_id), arrival_of(st_id), cw, st_id in crit_stores)
-        store_due[st_id] = (due, cg, cw, nxt)
+        cadence_due[st_id] = due
+        store_due[st_id] = (due and not _due_need, cg, cw, nxt)
     for st_id in sorted(set(pd_adj) & set(store_due)):
         decide("response_adjustment",
                f"Delivery cadence {'shortened' if pd_adj[st_id] < 0 else 'lengthened'} one week "
@@ -2576,8 +2582,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         if st_id in store_due:
             is_due = store_due[st_id][0]
         else:                                    # no cadence-sized trays: due by cadence alone?
-            is_due = due_status(store_last_del.get(st_id), arrival_of(st_id), store_cadence(st_id)[1],
-                                st_id in crit_stores)[0]
+            is_due = (not _due_need) and due_status(store_last_del.get(st_id), arrival_of(st_id),
+                                                    store_cadence(st_id)[1], st_id in crit_stores)[0]
         if not is_due:
             continue
         if shelf_equiv(ls) >= _ft:
@@ -2599,7 +2605,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     for st_id in {l["store_id"] for l in lines.values() if l["trays"] > 0} - set(store_due):
         cg, cw = store_cadence(st_id)            # stores that only gained trays via extension
         due, nxt = due_status(store_last_del.get(st_id), arrival_of(st_id), cw, st_id in crit_stores)
-        store_due[st_id] = (due, cg, cw, nxt)
+        cadence_due[st_id] = due
+        store_due[st_id] = (due and not _due_need, cg, cw, nxt)
     log(f"Fill-to-cart: {len(extended):,} due stores extended to fill one CC cart "
         f"(avg +{(sum(extended.values()) / len(extended)) if extended else 0:.1f} wk coverage)")
 
@@ -7903,6 +7910,10 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "cart_max": cart_max,
         "one_cart_cap": one_cap,
         "family_ceiling": fam_ceil,
+        "due": {"trigger": "need" if _due_need else "cadence",
+                "stores_due_by_cadence": sum(1 for v in cadence_due.values() if v),
+                "stores_due": sum(1 for v in store_due.values() if v[0]),
+                "due_by_cadence_not_by_need": sum(1 for k, v in cadence_due.items() if v and not store_due[k][0])},
         "trials": (lambda _t: {
             "lines": len(_t), "stores": len({l["store_id"] for l in _t}),
             "units": sum(l["trays"] * l["upt"] for l in _t),

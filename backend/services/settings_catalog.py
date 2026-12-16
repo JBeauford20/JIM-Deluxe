@@ -452,6 +452,10 @@ CATALOG = [
          label="Reports cost freight at the freight minimum's rates",
          help="Review 12/16: off = every cart is costed at the flat cart cost. On = the store's own rate, else the "
               "regional rate, plus the extra-cart cost, the same figures the freight minimum uses. Reports only."),
+    dict(key="due_trigger", group="Delivery timing", kind="choice", choices=["cadence", "need"], default="cadence",
+         label="What makes a store due",
+         help="Review 12/16: cadence = due by delivery cadence, as before. need = cadence is a readout only; a store is "
+              "due when a product group lands under the near-out weeks and the DC can supply it."),
     dict(key="max_carts_by_grade", group="Minimum order and carts", kind="grade_int", min=1, max=6, allow_blank=True,
          default={}, label="Most carts per store, by store grade (blank = the store limit)",
          help="Review 12/16: D stores get one cart. A grade listed here replaces the per-store cart limit."),
