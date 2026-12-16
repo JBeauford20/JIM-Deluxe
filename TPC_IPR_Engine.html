@@ -584,7 +584,7 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Policies</h2><span class="sub">The rules the engine runs on. A change applies to the next engine run; runs already made are not changed.</span>
-      <span class="act"><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Leadership review 12/16: the settings the slider design runs on. Untick to see every policy."><input type="checkbox" id="polCore" checked onchange="xPolFind(document.getElementById('polFind').value)"> Slider design settings only</label><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
+      <span class="act"><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Leadership review 12/16: the settings the slider design runs on. Untick to see every policy."><input type="checkbox" id="polCore" checked onchange="xPolFind(document.getElementById('polFind').value)"> Slider design settings only</label><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Settings the slider design no longer uses. They still exist in the engine."><input type="checkbox" id="polRet" onchange="xPolFind(document.getElementById('polFind').value)"> Show retired</label><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
     <div id="polBody"><div class="xempty">Loading policies&hellip;</div></div>
   </div>
   <div class="xpanel">
@@ -4342,6 +4342,17 @@ function xRenderResults(){
       baseFoot='each store and product at its own weekly rate, from stock already there or arriving, in the first week after delivery. Last week actually sold '+xUsd(so.last_week_actual);
       incFoot='what this order adds that week; '+xUsd(bu.added_35_days)+' in 35 days = '+Math.round((bu.added_35_day_sellthrough||0)*100)+'% of the '+xUsd(bu.order_value)+' shipped';}}
   var scale=Math.max(exp,min)*1.1||1;
+  var sliderMode=((S.demand_override||{}).mode==='slider'),sfc=S.shipment_forecast||{},tr=S.trials||null;
+  if(sliderMode){
+    /* Review 12/16: in slider mode show what the order is built from, not the old minimum / "met" tiles. */
+    var ordVal=sfc.routine_wholesale!=null?sfc.routine_wholesale:(so?so.plan_wholesale:null);
+    h+='<div class="xpanel"><div class="xph"><h2>Demand, order and last week</h2><span class="sub">At wholesale. Demand is each store&rsquo;s in-stock pace &times; the lift slider for its region and product group.</span><span class="act"><span class="xsrc">slider demand</span></span></div>'+
+      '<div class="xobj">'+xTile('Slider demand per week',xUsd(o.unconstrained_weekly_demand_retail),'what stores are planned to sell in a week with every need filled')+
+      '<div class="xob hero"><div class="v">'+(ordVal==null?'&mdash;':xUsd(ordVal))+'</div><div class="l">Order value</div><div class="f">this run, routine carts</div></div>'+
+      xTile('Last week&rsquo;s actual sales',so&&so.last_week_actual!=null?xUsd(so.last_week_actual):'&mdash;',so&&so.baseline_week_ending?'week ending '+xDate(so.baseline_week_ending):'')+
+      (sfc.sellthrough35!=null?xTile('Projected sold in 35 days',Math.round(sfc.sellthrough35*100)+'%','of this order, at slider demand'):'')+
+      (tr?xTile('Trial units on this order',xN(tr.units),xN(tr.lines)+' lines at '+xN(tr.stores)+' stores, '+xUsd(tr.wholesale)+'. 4-week sell-through follows once sales come in.'):'')+'</div>';
+  }else
   h+='<div class="xpanel"><div class="xph"><h2>Weekly sales objective</h2><span class="sub">Weekly sales at wholesale: what we sell with no new inventory, what this plan adds in a week, and the two together.</span><span class="act"><span class="xsrc">Sec 2 &middot; objective</span></span></div>'+
     '<div class="xobj">'+xTile('Baseline, no new inventory',xUsd(base),baseFoot)+
       xTile('Added by this plan','+'+xUsd(inc),incFoot)+
@@ -5564,11 +5575,13 @@ async function xPolSave(key,useDefault){
 }
 function xPolCode(gi,si){var a='abcdefghijklmnopqrstuvwxyz';return (gi+1)+(si<26?a[si]:a[Math.floor(si/26)-1]+a[si%26]);}
 var X_POL_CORE=['demand_mode','lift_sliders','selldown_ramp','onhand_method','near_out_needs_supply','near_out_fill_weeks','sizing_horizon_weeks','family_ceiling_weeks','family_ceiling_rate','full_cart_fill_weeks','full_cart_fill_scope','full_cart_fill_freight','full_cart_fill_second_cart','recent_delivery_hold_weeks','recent_delivery_hold_rate','recent_delivery_days','freight_floor_pct','freight_extra_cart_cost','freight_lane_rates','one_cart_max_share','one_cart_max_share_by_region','one_cart_cap_basis','one_cart_cap_exempt_regions','min_cart_fill_pct','cart_fill_basis','shelf_count_cap','max_carts_per_store','sku_max_units_per_store','h2o_terrarium_max_trays','h2o_terrarium_store_max_trays','h2o_terrarium_window_weeks','priority_basis','store_allowlist'];
+/* Review 12/16: settings the slider design no longer uses are kept in the engine but left off the screen. */
+var X_POL_RETIRED=/^(focus_|merchant_focus|best_weeks|peak_|seasonal_push|stocked_rate|stockout_recovery|demand_estimator|forecast_weights|forward_demand_lift|weekly_wholesale_target|weekly_objective|cart_delivered_cost|cart_wholesale_low|cart_value_floor|economic_|strict_|stop_|min_carts_per_stop|gap_fill_weeks_supply|max_cover_weeks_after_delivery|marginal_|sell_down_weeks|store_grade_priority_boost|max_cart_configs|family_floor_weeks)/;
 function xPolFind(q){
-  q=String(q||'').trim().toLowerCase();var cb=document.getElementById('polCore'),core=!!(cb&&cb.checked);var any=false,codes=Object.keys(X_POL.code||{}).map(function(k){return X_POL.code[k];});
+  q=String(q||'').trim().toLowerCase();var cb=document.getElementById('polCore'),core=!!(cb&&cb.checked),rb=document.getElementById('polRet'),showRet=!!(rb&&rb.checked);var any=false,codes=Object.keys(X_POL.code||{}).map(function(k){return X_POL.code[k];});
   var isCode=/^\d+[a-z]{0,2}$/.test(q)&&codes.some(function(c){return c===q||(/^\d+$/.test(q)&&c.replace(/[a-z]+$/,'')===q);});
   document.querySelectorAll('#polBody .polGrp').forEach(function(g){var n=0;
-    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),code=d.split(' ')[0],ok=(!core||tr.getAttribute('data-core')==='1')&&(!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0));tr.style.display=ok?'':'none';if(ok)n++;});
+    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),code=d.split(' ')[0],ok=(!core||tr.getAttribute('data-core')==='1')&&(showRet||tr.getAttribute('data-ret')!=='1')&&(!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0));tr.style.display=ok?'':'none';if(ok)n++;});
     g.style.display=n?'':'none';if(n)any=true;});
   var no=document.getElementById('polNone');if(no)no.style.display=any?'none':'';
 }
@@ -5618,7 +5631,7 @@ async function xLoadPol(){
         g.settings.map(function(s,si){X_POL.idx[s.key]=s;var code=xPolCode(gi,si);X_POL.code[s.key]=code;
           var lc=s.last_change,same=JSON.stringify(s.value)===JSON.stringify(s.default);
           var foot=s.is_default?'Built-in default (never changed here)':(lc?'Last changed '+xDate(lc.at)+' by '+escH(String(lc.by||'').split('@')[0])+'. See the change history for why.':escH(xPlain(s.status||'')));
-          return '<tr id="pol_'+code+'" data-core="'+(X_POL_CORE.indexOf(s.key)>=0?1:0)+'" data-find="'+escH((code+' '+s.label+' '+(s.help||'')+' '+s.key).toLowerCase())+'"><td style="width:44%"><span class="xtag" style="margin-right:6px" title="Policy number">'+code+'</span><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
+          return '<tr id="pol_'+code+'" data-core="'+(X_POL_CORE.indexOf(s.key)>=0?1:0)+'" data-ret="'+(X_POL_RETIRED.test(s.key)&&X_POL_CORE.indexOf(s.key)<0?1:0)+'" data-find="'+escH((code+' '+s.label+' '+(s.help||'')+' '+s.key).toLowerCase())+'"><td style="width:44%"><span class="xtag" style="margin-right:6px" title="Policy number">'+code+'</span><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
             '<td>'+xPolCtl(s,dis)+'</td>'+
             '<td class="r" style="white-space:nowrap">'+(dis?'':'<button class="xbtn xbtn-p xbtn-sm" id="polSave_'+escH(s.key)+'" disabled onclick="xPolSave(\''+escH(s.key)+'\')">Save</button>'+
               (same?'':' <button class="xbtn xbtn-s xbtn-sm" title="Built-in default: '+escH(xPolFmt(s.kind,s.default))+'" onclick="xPolSave(\''+escH(s.key)+'\',true)">Use default</button>'))+'</td></tr>';}).join('')+

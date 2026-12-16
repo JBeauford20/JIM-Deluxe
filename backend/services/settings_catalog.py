@@ -431,6 +431,16 @@ CATALOG = [
               "curve, capped by the DTS balance. ledger = deliveries in the window less sales, no shrink "
               "or age curve, capped by the DTS balance. The 12/15 check against the July West and "
               "September North physical counts found freshness 2 to 5 times too low and ledger close."),
+    dict(key="family_ceiling_weeks_by_grade", group="Sell-through gates", kind="grade_int", min=1, max=26, allow_blank=True,
+         default={}, label="Family ceiling by store grade (weeks; blank = the ceiling above)",
+         help="Review 12/16: a low-volume D store may fill up to 16 weeks to finish its one cart. A grade listed "
+              "here uses its own weeks for the family ceiling and for the fill to one full cart."),
+    dict(key="max_carts_by_grade", group="Minimum order and carts", kind="grade_int", min=1, max=6, allow_blank=True,
+         default={}, label="Most carts per store, by store grade (blank = the store limit)",
+         help="Review 12/16: D stores get one cart. A grade listed here replaces the per-store cart limit."),
+    dict(key="freshness_never_expires_families", group="Inventory in stores", kind="list", default=[],
+         label="Families whose store stock never ages out (treated like hard goods)",
+         help="Review 12/16: Terrarium. Stock of these families stays in the on-hand estimate however old it is."),
     dict(key="family_ceiling_counts_unlisted", group="Sell-through gates", kind="bool", default=False,
          label="Family ceiling counts stock of the family's products that are not in this week's availability",
          help="Leadership review 12/15: a store holding plenty of one Collector should not be sent another. "

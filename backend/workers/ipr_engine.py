@@ -841,9 +841,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     fdefault = int(fmap.get("_default", 90)) if fmap else fresh_days
     fresh_of, fresh_unmapped = {}, defaultdict(int)
     hard_goods = {k for k, v in sku_info.items() if is_hard_good(v)}
+    # freshness_never_expires_families (review 12/16: "terrarium: treat like hard goods"): families whose
+    # stock never ages out of the on-hand estimate. Empty = today's behaviour.
+    _never = {str(x).strip() for x in (S.get("freshness_never_expires_families") or [])}
     for sku_id, info in sku_info.items():
         fam = info["ipr_family"] or "Unmapped"
-        if sku_id in hard_goods:
+        if sku_id in hard_goods or fam in _never:
             fresh_of[sku_id] = HARD_GOODS_SHELF_LIFE_DAYS      # never expires; settings cannot shorten it
         elif sku_id in fsku:
             fresh_of[sku_id] = fsku[sku_id]
@@ -2583,6 +2586,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     if fam_ceiling_wk > 0:
         _lift = float(S.get("forward_demand_lift", 1.0) or 1.0)
         _basis = str(S.get("family_ceiling_rate", "unlifted") or "unlifted").lower()
+        _ceil_g = {str(k): float(v) for k, v in (S.get("family_ceiling_weeks_by_grade") or {}).items() if v}
+        fam_ceil["weeks_by_grade"] = _ceil_g
         _grp = defaultdict(list)
         for l in lines.values():
             if (l["plannable"] and not l.get("directed_trays") and not l.get("accessory")
@@ -2610,7 +2615,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                 continue
             _xr, _xs = _off.get((_st, _fam), (0.0, 0.0))
             closed = fam_floor_wk > 0 and (stock + _xs) / (r_tot + _xr) >= fam_floor_wk
-            room = 0.0 if closed else max(0.0, fam_ceiling_wk * (r_tot + _xr) - (stock + _xs))
+            _cw = _ceil_g.get(store_cadence(_st)[0], fam_ceiling_wk) if _ceil_g else fam_ceiling_wk
+            room = 0.0 if closed else max(0.0, _cw * (r_tot + _xr) - (stock + _xs))
             before = sum(l["trays"] for l in ls)
             for l in ls:
                 l["fam_cap_trays"] = int(math.floor(room * rate[id(l)] / r_tot / max(1, l["upt"]) + 0.5))
@@ -2780,8 +2786,11 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
 
             def _raise(st_id, ls, done):
                 cand = defaultdict(list)
+                _gw = float((S.get("family_ceiling_weeks_by_grade") or {}).get(store_cadence(st_id)[0]) or 0)
                 for l in ls:
                     _w = fcf.get(_root(l["family"]), fcf.get(l["family"]))
+                    if _w and _gw:                       # the grade's own ceiling replaces the family's
+                        _w = _gw
                     if _w and _fillable(l):
                         cand[l["family"]].append((l, _w))
                 if not cand:
@@ -4092,8 +4101,12 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
             _wk_units[_st] += float(_l.get("r4") or 0)
         _hi = float(S.get("fourth_cart_min_weekly_units", 120) or 0)
         cart_max["extra_cart_min_weekly_units"] = _hi
+        _mx_g = {str(k): int(float(v)) for k, v in (S.get("max_carts_by_grade") or {}).items() if v}
+        cart_max["by_grade"] = _mx_g
         for _st in stores:
-            _cart_lim[_st] = _mx_c + (1 if _hi > 0 and _wk_units.get(_st, 0.0) >= _hi else 0)
+            _g_lim = _mx_g.get(store_cadence(_st)[0]) if _mx_g else None
+            _cart_lim[_st] = (_g_lim if _g_lim else
+                              _mx_c + (1 if _hi > 0 and _wk_units.get(_st, 0.0) >= _hi else 0))
         cart_max["stores_allowed_extra"] = sum(1 for v in _cart_lim.values() if v > _mx_c)
         for _st, _o in orders.items():
             _s = stores.get(_st)
@@ -7839,6 +7852,17 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "cart_max": cart_max,
         "one_cart_cap": one_cap,
         "family_ceiling": fam_ceil,
+        "trials": (lambda _t: {
+            "lines": len(_t), "stores": len({l["store_id"] for l in _t}),
+            "units": sum(l["trays"] * l["upt"] for l in _t),
+            "wholesale": round(sum(l["trays"] * l["upt"] * float(l.get("price") or 0) for l in _t)),
+            "substitute_lines": sum(1 for l in _t if l.get("substitute_line")),
+            "shipped": [[l["store_id"], l["sku_id"], l["trays"] * l["upt"]] for l in _t][:3000],
+            "sell_through_4wk": None,
+            "note": "Trial = a product group the store has no in-stock history in (one shelf) or a slider "
+                    "substitute (at most 2 trays). 4-week sell-through is measured from these store x SKU "
+                    "lines once four weeks of sales have followed the delivery."})(
+            [l for l in lines.values() if l.get("trial_why") and (l.get("trays") or 0) > 0]),
         "recent_delivery_hold": rd_hold, "near_out_fill": near_fill,
         "demand_override": demand_ov,
         "lost_sales_rank": lost_rank,
