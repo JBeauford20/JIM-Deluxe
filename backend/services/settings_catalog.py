@@ -411,6 +411,12 @@ CATALOG = [
     dict(key="freight_extra_cart_cost", group="Minimum order and carts",
          label="Freight for each cart after the first at a stop", kind="number", default=150, min=0, max=1000,
          help="Ryan: once the truck stops at a store, a second cart costs about $150 more."),
+    dict(key="onhand_method", group="Demand and goal", kind="choice", default="freshness",
+         choices=["freshness", "ledger"], label="How store on-hand is estimated",
+         help="freshness = deliveries in the freshness window less shrink and sales, cut again by the age "
+              "curve, capped by the DTS balance. ledger = deliveries in the window less sales, no shrink "
+              "or age curve, capped by the DTS balance. The 12/15 check against the July West and "
+              "September North physical counts found freshness 2 to 5 times too low and ledger close."),
     dict(key="family_ceiling_counts_unlisted", group="Sell-through gates", kind="bool", default=False,
          label="Family ceiling counts stock of the family's products that are not in this week's availability",
          help="Leadership review 12/15: a store holding plenty of one Collector should not be sent another. "

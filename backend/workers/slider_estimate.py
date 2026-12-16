@@ -26,6 +26,7 @@ CEILING = {"9cm": 13, "Terrarium": 12}           # weeks a group may be raised t
 CEILING_DEFAULT = 10
 UNIT_CAP = {"H2O": 36, "Terrarium": 12}          # about 2 trays per family per store (fixed limit)
 LANE = {"Northern": 176.0, "Southern": 182.0, "Western": 267.0}
+LEDGER_DAYS = 90             # on-hand = deliveries less sales over this many days, capped by the DTS balance
 TRAY_MIN_SHARE = 0.35        # a tray ships when at least this share of it is needed (engine rule)
 MIX_WEEKS = 13               # the store's own product mix is read from this many weeks of sales
 SUB_TRAYS = 2                # a product the store has never sold ships at most this many trays
@@ -51,33 +52,45 @@ def build_base(cur, selldown_ramp=None):
     cur.execute("SELECT store_id, city, state, region, volume_code, master_status, sku_rule FROM stores")
     stores = {r["store_id"]: dict(r) for r in cur.fetchall()}
 
-    # stock now = received in the last 8 weeks less sold since; raw pace = last 3 full weeks
+    # stock now, by product: deliveries in the last 90 days less sales in them, capped by the DTS
+    # balance (the engine's onhand_method "ledger"; checked against the July West and Sept North
+    # physical counts 12/15). raw pace = last 3 full weeks.
     end = anchor - datetime.timedelta(days=(anchor.weekday() + 1) % 7)
-    back = end - datetime.timedelta(days=55)
+    back = anchor - datetime.timedelta(days=LEDGER_DAYS)
     raw_from = end - datetime.timedelta(days=20)
     stock, raw, last_del = defaultdict(float), defaultdict(float), {}
     mix = defaultdict(lambda: defaultdict(float))            # (store, group) -> sku -> units, last MIX_WEEKS
     mix_from = end - datetime.timedelta(days=7 * MIX_WEEKS - 1)
+    led_sku = defaultdict(float)
     cur.execute("""SELECT store_id, sku_id, SUM(units_delivered) AS u, MAX(delivery_date) AS d
                    FROM deliveries WHERE delivery_date > %s GROUP BY 1, 2""", (back,))
     for r in cur.fetchall():
         g = grp.get(r["sku_id"])
         if g:
-            stock[(r["store_id"], g)] += float(r["u"] or 0)
+            led_sku[(r["store_id"], r["sku_id"])] += float(r["u"] or 0)
             k = (r["store_id"], DL.family_root(g))
             if k not in last_del or r["d"] > last_del[k]:
                 last_del[k] = r["d"]
     cur.execute("""SELECT store_id, sku_id, SUM(units_sold) AS um,
                           SUM(CASE WHEN sale_date > %s THEN units_sold ELSE 0 END) AS u,
                           SUM(CASE WHEN sale_date BETWEEN %s AND %s THEN units_sold ELSE 0 END) AS u3
-                   FROM sales WHERE sale_date >= %s GROUP BY 1, 2""", (back, raw_from, end, mix_from))
+                   FROM sales WHERE sale_date >= %s GROUP BY 1, 2""", (back, raw_from, end, min(mix_from, back)))
     for r in cur.fetchall():
         g = grp.get(r["sku_id"])
         if g:
-            stock[(r["store_id"], g)] -= float(r["u"] or 0)
+            if (r["store_id"], r["sku_id"]) in led_sku:
+                led_sku[(r["store_id"], r["sku_id"])] -= float(r["u"] or 0)
             raw[(r["store_id"], g)] += float(r["u3"] or 0) / 3.0
             if float(r["um"] or 0) > 0:
                 mix[(r["store_id"], g)][r["sku_id"]] += float(r["um"])
+    cur.execute("""SELECT store_id, sku_id, onhand_qty FROM dts_weekly_snapshot
+                   WHERE period_end = (SELECT MAX(period_end) FROM dts_weekly_snapshot)""")
+    dts = {(r["store_id"], r["sku_id"]): float(r["onhand_qty"] or 0) for r in cur.fetchall()}
+    for (st, sku), u in led_sku.items():
+        u = max(0.0, u)
+        if (st, sku) in dts:
+            u = min(u, max(0.0, dts[(st, sku)]))
+        stock[(st, grp[sku])] += u
 
     # sell-down to landing at today's pace x the weekly ramp
     ramp = [float(x) for x in (selldown_ramp or [])]

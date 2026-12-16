@@ -869,6 +869,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # typical week (fallback to another reliably stocked period); comparables for new lines.
     # demand_history = "off" restores the calendar-week rates and the Apr-Jul peak window.
     # lot-age sellable curve (calibration 2026-11-20; used below for on-hand credit too)
+    oh_ledger = str(S.get("onhand_method", "freshness") or "freshness").strip().lower() == "ledger"
     lot_curve = [tuple(x) for x in (S.get("sellable_share_by_age_days")
                                     or [[0, 0.60], [28, 0.25], [42, 0.14], [56, 0.07], [63, 0.05], [70, 0.0]])]
     H = None
@@ -1680,6 +1681,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         fresh_est = max(0.0, float(dv.get("recent8") or 0) * (1.0 - shr) - sv["w8"])
         shr_txt = f"; shrink {shr:.0%} ({fam_s})"
         lc = lot_credit.get((store_id, sku_id), 0.0)
+        # onhand_method "ledger" (12/15 check against the July West and Sept North physical counts,
+        # 260 stores): deliveries in the freshness window less sales in it, no shrink and no lot-age
+        # curve, capped by the DTS balance. The counts ran 2-5x the freshness estimate; the plain
+        # ledger capped by DTS landed within about 0.4-1.3x of them with no fitted factor.
+        if oh_ledger:
+            fresh_est = max(0.0, float(dv.get("recent8") or 0) - sv["w8"])
+            shr_txt = "; receipts ledger, no shrink (count check 12/15)"
+            lc = fresh_est
         lot_bound = lc < fresh_est          # lot-age credit is the tighter, evidence-based bound
         if lot_bound:
             fresh_est = lc
