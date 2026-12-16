@@ -186,6 +186,15 @@ def render(d: dict, test: bool = True) -> dict:
                  + _tile("Units", _n(h["units"]))
                  + _tile("Order value", _usd(h["value"]), f"{_usd(h['per_cart'])} per cart")
                  + _tile("Freight", _pct(h["freight_pct"]), "of order value") + "</tr></table>")
+    _dns = (d.get("store_rules") or {}).get("do_not_ship_list")
+    if _dns is not None:
+        parts.append(_section(f"Do-not-ship stores ({len(_dns)})", _table(
+            ["Store", "Name", "Region", "Set by", "Date", "Reason", "Demand held back / wk", "On this order"],
+            [(x["store_id"], x.get("store_name") or "", x.get("region") or "", x.get("set_by") or "not recorded",
+              x.get("set_at") or "not recorded", x.get("reason") or "not recorded",
+              _usd(x.get("demand_held_weekly_wholesale")), "YES (override)" if x.get("on_this_order") else "no")
+             for x in _dns], right=(6,)),
+            "These stores get no routine order. Demand held back is what the store is planned to sell in a week, at wholesale."))
     ol = d.get("outlook")
     if ol:
         sa = {"demand": ol["demand_forecast"], "baseline": ol["baseline"], "added": ol["added"],

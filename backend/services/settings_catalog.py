@@ -448,6 +448,10 @@ CATALOG = [
     dict(key="h2o_terrarium_window_weeks_by_family", group="Sell-through gates", kind="map_int", min=1, max=26, allow_blank=True, default={},
          label="H2O / Terrarium demand window by family (weeks; blank = the single window)",
          help="Review 12/16: H2O 10, Terrarium 12."),
+    dict(key="report_freight_from_floor_rates", group="Minimum order and carts", kind="bool", default=False,
+         label="Reports cost freight at the freight minimum's rates",
+         help="Review 12/16: off = every cart is costed at the flat cart cost. On = the store's own rate, else the "
+              "regional rate, plus the extra-cart cost, the same figures the freight minimum uses. Reports only."),
     dict(key="max_carts_by_grade", group="Minimum order and carts", kind="grade_int", min=1, max=6, allow_blank=True,
          default={}, label="Most carts per store, by store grade (blank = the store limit)",
          help="Review 12/16: D stores get one cart. A grade listed here replaces the per-store cart limit."),

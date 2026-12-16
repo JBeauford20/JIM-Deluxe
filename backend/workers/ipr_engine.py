@@ -672,7 +672,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                    WHERE table_name = 'stores' AND column_name IN
                          ('capacity_carts', 'approved_assortment', 'receiving_restrictions',
                           'dsm', 'dsm_email', 'sku_rule', 'sku_restriction', 'cross_dock',
-                          'master_status')""")
+                          'master_status', 'status_note', 'status_updated_at', 'status_updated_by')""")
     _hb_cols = sorted({r["c"] for r in cur.fetchall()})
     cur.execute(f"""SELECT store_id, store_name, active, store_status, dynamic_velocity_tier,
                            region, merchant, state, division, volume_code{''.join(', ' + c for c in _hb_cols)}
@@ -4530,6 +4530,14 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     # freight_floor_directed: an approved directed shipment is also held when its store's whole order
     # is under the freight floor (reviewer 12/15: 1903 shipped one shelf worth $576)
     fr_directed = str(S.get("freight_floor_directed", False)).lower() in ("true", "1", "yes")
+    _rep_frt_floor = bool(S.get("report_freight_from_floor_rates", False))
+
+    def report_freight(n_carts):
+        """Freight $ shown on reports: the freight minimum's own rates when switched on (review 12/16),
+        else the flat cart cost."""
+        if _rep_frt_floor:
+            return math.fsum(order_freight(st_, len(o_["carts"])) for st_, o_ in orders.items() if o_["carts"])
+        return cart_cost * n_carts
 
     def under_freight_floor(store_id, o):
         n = len(o["carts"])
@@ -7429,7 +7437,7 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "units": int(sum(l["alloc_units"] for o in orders.values() for l in o["lines"])),
         "carts": len(all_carts),
         "avg_cart_wholesale": round(tot_wh / len(all_carts), 2) if all_carts else None,
-        "freight_pct": round(cart_cost * len(all_carts) / tot_wh, 4) if tot_wh else None,
+        "freight_pct": round(report_freight(len(all_carts)) / tot_wh, 4) if tot_wh else None,
         "by_grade": by_g,
     }
     fam_s, fam_d = defaultdict(float), defaultdict(float)
@@ -7853,6 +7861,20 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
     except Exception as _e:                     # never let the report stop a run
         cur.execute("ROLLBACK TO SAVEPOINT ad_calendar_report")
         ad_report = {"loaded": False, "error": str(_e)[:200]}
+    # Do-not-ship list (review 12/16): every store on it, who set it, when, why, and the weekly
+    # planned sales held back there, for the top of the order screen and the release report.
+    _dns_held = defaultdict(list)
+    for l in lines.values():
+        if (stores.get(l["store_id"]) or {}).get("store_status") == "do_not_ship":
+            _dns_held[l["store_id"]].append((l.get("fc") or 0) * usd(l))
+    _dns_list = [{"store_id": st_, "store_name": s_.get("store_name"), "region": s_.get("region"),
+                  "set_by": s_.get("status_updated_by"),
+                  "set_at": str(s_.get("status_updated_at"))[:10] if s_.get("status_updated_at") else None,
+                  "reason": s_.get("status_note"),
+                  "demand_held_weekly_wholesale": round(math.fsum(_dns_held.get(st_, ()))),
+                  "on_this_order": st_ in orders}
+                 for st_, s_ in sorted(stores.items())
+                 if (s_.get("store_status") or "active") == "do_not_ship"]
     summary = {
         "engine": ENGINE_VERSION, "spec": "AI Replenishment master spec 2026-11-17",
         "ad_calendar": ad_report,
@@ -7977,6 +7999,8 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
                         for code, n in sorted(Counter(r["code"] for r in store_rule.values()).items())},
             "stores_do_not_ship": sum(1 for s_ in stores.values()
                                       if (s_.get("store_status") or "active") == "do_not_ship"),
+            # review 12/16: the list itself, for the top of the order screen and the release report
+            "do_not_ship_list": _dns_list,
             "stores_no_routine_order": len({k[0] for k, v in held_kind.items() if v == "store_rule_block"}),
             "stores_products_limited": len({k[0] for k, v in held_kind.items() if v == "sku_restriction_block"}),
             "stores_rule_overridden_by_directed_shipment": len(rule_overrides),
@@ -7992,8 +8016,9 @@ def _run(conn, batch_id, shipping_week, preview, verbose, what_if_unlimited=Fals
         "cart_economics": {
             "carts": len(all_carts),
             "wholesale_value": round(tot_wh, 2),
-            "delivered_cost": round(cart_cost * len(all_carts), 2),
-            "freight_pct": round(cart_cost * len(all_carts) / tot_wh, 4) if tot_wh else None,
+            "delivered_cost": round(report_freight(len(all_carts)), 2),
+            "freight_pct": round(report_freight(len(all_carts)) / tot_wh, 4) if tot_wh else None,
+            "freight_basis": "freight minimum rates" if _rep_frt_floor else "flat cost per cart",
             "avg_wholesale_per_cart": round(tot_wh / len(all_carts), 2) if all_carts else None,
             "low_value_carts": sum(1 for c in all_carts if c["low_value"]),
             "carts_released_low_value": econ["released_low_value"],

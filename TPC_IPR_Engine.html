@@ -4328,6 +4328,15 @@ function xRenderResults(){
   h+='<div class="xbanner '+(released?'ok':'info')+'"><i class="bi '+(released?'bi-check-circle-fill':'bi-clipboard-data')+'"></i><span><b>Run for ship week '+xDate(X.ipr.shipping_week||X.meta.shipping_week)+'</b>'+
      ' &middot; sales through '+xDate(S.sales_anchor)+' &middot; in stores about '+xDate(S.arrival)+(ps?' &middot; status: '+escH(ps):'')+'</span>'+
      '<span class="act"><a class="xbtn xbtn-s xbtn-sm" href="#twFiles" onclick="event.preventDefault();document.getElementById(\'twFiles\').scrollIntoView({behavior:\'smooth\'})">Files</a></span></div>';
+  /* Do-not-ship list at the top of the order screen (review 12/16) */
+  var dns=(S.store_rules||{}).do_not_ship_list;
+  if(dns&&dns.length){
+    var dnsHeld=dns.reduce(function(a,x){return a+(x.demand_held_weekly_wholesale||0);},0);
+    h+='<details class="xpanel" id="twDns"><summary class="xph" style="cursor:pointer"><h2>Do-not-ship stores: '+xN(dns.length)+'</h2><span class="sub">No routine order goes to these stores. About '+xUsd(dnsHeld)+' a week of planned sales is held back.</span></summary>'+
+      '<div style="overflow-x:auto"><table class="xdata"><thead><tr><th>Store</th><th>Name</th><th>Region</th><th>Set by</th><th>Date</th><th>Reason</th><th class="r">Held back / wk</th><th>On this order</th></tr></thead><tbody>'+
+      dns.map(function(x){return '<tr><td>'+escH(String(x.store_id))+'</td><td>'+escH(x.store_name||'')+'</td><td>'+escH(x.region||'')+'</td><td>'+escH(x.set_by||'not recorded')+'</td><td>'+(x.set_at?xDate(x.set_at):'not recorded')+'</td><td>'+escH(x.reason||'not recorded')+'</td><td class="r">'+xUsd(x.demand_held_weekly_wholesale||0)+'</td><td>'+(x.on_this_order?'<b>Yes (override)</b>':'No')+'</td></tr>';}).join('')+
+      '</tbody></table></div></details>';
+  }
   /* objective */
   var min=o.minimum_weekly_retail||900000,exp=o.expected_weekly_retail||0,base=o.baseline_weekly_retail||0,inc=o.incremental_weekly_retail||0,gap=o.gap_to_minimum;
   /* Sales outlook (2026-11-23): baseline = last full week of actual sales; added = order value x
