@@ -584,13 +584,17 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Policies</h2><span class="sub">The rules the engine runs on. A change applies to the next engine run; runs already made are not changed.</span>
-      <span class="act"><span class="xsrc">ipr_settings</span></span></div>
+      <span class="act"><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Find a policy: 14c or a word" aria-label="Find a policy by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
     <div id="polBody"><div class="xempty">Loading policies&hellip;</div></div>
   </div>
   <div class="xpanel">
-    <div class="xph"><h2>Change history</h2><span class="sub">Every policy change: who, when, from what to what, and why.</span></div>
+    <div class="xph"><h2>Change history</h2><span class="sub">Every policy change. Open &ldquo;More details&rdquo; for the full values and the reason.</span></div>
     <div id="polHist"><div class="xempty">Loading&hellip;</div></div>
   </div>
+  <dialog id="polDlg" aria-labelledby="polDlgT" style="border:1px solid var(--x-border);border-radius:10px;padding:0;max-width:600px;width:92vw">
+    <div class="xph"><h2 id="polDlgT" style="font-size:15px">Policy change</h2><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="document.getElementById('polDlg').close()">Close</button></span></div>
+    <div id="polDlgB" style="padding:14px 16px;font-size:13px"></div>
+  </dialog>
   <!-- Automatic emails (2026-12-02). Admin/settings page pattern: who gets which email, each
        list with its own switch (off until switched on), a preview and a send-to-me test for
        the weekly write-up and each release package, and the mail log. Managers and admins only;
@@ -5558,34 +5562,62 @@ async function xPolSave(key,useDefault){
     toast('Saved: '+s.label+'. Applies to the next engine run.','success');X_POL.busy=null;xLoadPol();
   }catch(e){X_POL.busy=null;if(b){b.disabled=false;b.textContent='Save';}toast('Not saved: '+e.message,'danger');}
 }
+function xPolCode(gi,si){var a='abcdefghijklmnopqrstuvwxyz';return (gi+1)+(si<26?a[si]:a[Math.floor(si/26)-1]+a[si%26]);}
+function xPolFind(q){
+  q=String(q||'').trim().toLowerCase();var any=false;
+  document.querySelectorAll('#polBody .polGrp').forEach(function(g){var n=0;
+    g.querySelectorAll('tr[data-find]').forEach(function(tr){var d=tr.getAttribute('data-find'),isCode=/^\d+[a-z]{0,2}$/.test(q),code=d.split(' ')[0],ok=!q||(isCode?(code===q||(/^\d+$/.test(q)&&code.replace(/[a-z]+$/,'')===q)):d.indexOf(q)>=0);tr.style.display=ok?'':'none';if(ok)n++;});
+    g.style.display=n?'':'none';if(n)any=true;});
+  var no=document.getElementById('polNone');if(no)no.style.display=any?'none':'';
+}
+function xPolShort(t,n){t=String(t);return t.length>n?t.slice(0,n-1)+'\u2026':t;}
+function xPolHist(all){
+  var hi=document.getElementById('polHist'),rows=X_POL.hist||[];if(!hi)return;
+  if(!rows.length){hi.innerHTML='<div class="xempty">No policy has been changed from this screen yet.</div>';return;}
+  var show=all?rows:rows.slice(0,12);
+  hi.innerHTML='<div class="xscroll"><table class="xdata xsmall"><thead><tr><th>When</th><th>Who</th><th>Policy</th><th>Change</th><th></th></tr></thead><tbody>'+
+    show.map(function(r,i){var c=(X_POL.code||{})[r.key];
+      return '<tr><td style="white-space:nowrap;padding:4px 10px">'+xDate(r.at)+'</td><td style="white-space:nowrap;padding:4px 10px">'+escH(String(r.by||'').split('@')[0])+'</td>'+
+        '<td style="padding:4px 10px">'+(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+escH(xPolShort(r.label,60))+'</td>'+
+        '<td style="padding:4px 10px">'+escH(xPolShort(xPolFmt(r.kind,r.old),22))+' &rarr; <b>'+escH(xPolShort(xPolFmt(r.kind,r.new),22))+'</b></td>'+
+        '<td class="r" style="padding:4px 10px"><button class="xbtn xbtn-s xbtn-sm" onclick="xPolMore('+i+')">More details</button></td></tr>';}).join('')+'</tbody></table></div>'+
+    (rows.length>show.length?'<div style="padding:8px 16px 12px"><button class="xbtn xbtn-s xbtn-sm" onclick="xPolHist(true)">Show all '+rows.length+' changes</button></div>':'');
+}
+function xPolMore(i){
+  var r=(X_POL.hist||[])[i],dl=document.getElementById('polDlg'),b=document.getElementById('polDlgB');if(!r||!dl)return;
+  var c=(X_POL.code||{})[r.key],when=new Date(r.at),ws=isNaN(when)?String(r.at):when.toLocaleString();
+  var row=function(k,v){return '<div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--x-rule)"><div class="xmuted" style="width:70px;flex:none">'+k+'</div><div style="overflow-wrap:anywhere;white-space:pre-wrap;min-width:0">'+v+'</div></div>';};
+  b.innerHTML=row('Policy',(c?'<span class="xtag" style="margin-right:6px">'+c+'</span>':'')+'<b>'+escH(r.label)+'</b>')+row('When',escH(ws))+row('Who',escH(r.by||''))+
+    row('From',escH(xPolFmt(r.kind,r.old))+(r.was_default?' <span class="xwhy">(built-in default)</span>':''))+row('To','<b>'+escH(xPolFmt(r.kind,r['new']))+'</b>')+
+    row('Why',r.reason?escH(r.reason):'<span class="xmuted">No reason was recorded.</span>');
+  if(dl.showModal)dl.showModal();else dl.setAttribute('open','');
+}
 async function xLoadPol(){
   var el=document.getElementById('polBody'),hi=document.getElementById('polHist');if(!el)return;
   try{
-    var d=await api('/api/ipr/settings/catalog');X_POL.data=d;X_POL.idx={};
+    var d=await api('/api/ipr/settings/catalog');X_POL.data=d;X_POL.idx={};X_POL.code={};
     var dis=!d.can_edit,h='';
     if(dis)h+='<div class="xbanner info" style="margin:12px 16px 0"><i class="bi bi-lock"></i><span>You can read every policy here. Only the IPR manager can change them.</span></div>';
-    (d.groups||[]).forEach(function(g){
-      h+='<div class="xph" style="border-top:1px solid var(--x-border)"><h2 style="font-size:14px">'+escH(g.name)+'</h2></div><div class="xscroll"><table class="xdata"><tbody>'+
-        g.settings.map(function(s){X_POL.idx[s.key]=s;
+    (d.groups||[]).forEach(function(g,gi){
+      h+='<div class="polGrp"><div class="xph" style="border-top:1px solid var(--x-border)"><h2 style="font-size:14px">'+(gi+1)+'. '+escH(g.name)+'</h2></div><div class="xscroll"><table class="xdata"><tbody>'+
+        g.settings.map(function(s,si){X_POL.idx[s.key]=s;var code=xPolCode(gi,si);X_POL.code[s.key]=code;
           var lc=s.last_change,same=JSON.stringify(s.value)===JSON.stringify(s.default);
-          var foot=s.is_default?'Built-in default (never changed here)':(lc?'Last changed '+xDate(lc.at)+' by '+escH(lc.by||'')+(lc.reason?': '+escH(lc.reason):''):escH(xPlain(s.status||'')));
-          return '<tr><td style="width:44%"><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
+          var foot=s.is_default?'Built-in default (never changed here)':(lc?'Last changed '+xDate(lc.at)+' by '+escH(String(lc.by||'').split('@')[0])+'. See the change history for why.':escH(xPlain(s.status||'')));
+          return '<tr id="pol_'+code+'" data-find="'+escH((code+' '+s.label+' '+(s.help||'')+' '+s.key).toLowerCase())+'"><td style="width:44%"><span class="xtag" style="margin-right:6px" title="Policy number">'+code+'</span><b>'+escH(s.label)+'</b><div class="xwhy">'+escH(s.help||'')+'</div><div class="xwhy" style="margin-top:2px">'+foot+'</div></td>'+
             '<td>'+xPolCtl(s,dis)+'</td>'+
             '<td class="r" style="white-space:nowrap">'+(dis?'':'<button class="xbtn xbtn-p xbtn-sm" id="polSave_'+escH(s.key)+'" disabled onclick="xPolSave(\''+escH(s.key)+'\')">Save</button>'+
               (same?'':' <button class="xbtn xbtn-s xbtn-sm" title="Built-in default: '+escH(xPolFmt(s.kind,s.default))+'" onclick="xPolSave(\''+escH(s.key)+'\',true)">Use default</button>'))+'</td></tr>';}).join('')+
-        '</tbody></table></div>';});
+        '</tbody></table></div></div>';});
+    h+='<div class="xempty" id="polNone" style="display:none">No policy matches. Try a number like 3b or one word.</div>';
     var adv=d.advanced||[];
     if(adv.length)h+='<details style="border-top:1px solid var(--x-border)"><summary class="xph" style="cursor:pointer"><b>Advanced settings ('+xN(adv.length)+')</b> <span class="xwhy">read only here: scoring weights, per-SKU freshness, store rule definitions</span></summary><div class="xscroll"><table class="xdata"><thead><tr><th>Setting</th><th>Value</th><th>Source</th></tr></thead><tbody>'+
       adv.map(function(r){var v=r.value,vs=typeof v==='object'?JSON.stringify(v):String(v);if(vs.length>160)vs=vs.slice(0,160)+'...';
         return '<tr><td><b>'+escH(xHuman(r.key))+'</b>'+(r.note?'<div class="xwhy">'+escH(xPlain(r.note))+'</div>':'')+'</td><td class="xsmall" style="font-family:Consolas,monospace;overflow-wrap:anywhere;max-width:340px">'+escH(vs)+'</td><td class="xwhy">'+escH(xPlain(r.status||''))+'</td></tr>';}).join('')+'</tbody></table></div></details>';
-    el.innerHTML=h;
+    el.innerHTML=h;var pf=document.getElementById('polFind');if(pf&&pf.value)xPolFind(pf.value);
   }catch(e){el.innerHTML='<div class="xbanner bad" style="margin:14px 16px"><span>Could not load policies: '+escH(e.message)+'</span><span class="act"><button class="xbtn xbtn-s xbtn-sm" onclick="xLoadPol()">Try again</button></span></div>';}
   if(!hi)return;
   try{
-    var rows=await api('/api/ipr/settings/history?limit=60');
-    hi.innerHTML=rows.length?'<div class="xscroll"><table class="xdata"><thead><tr><th>When</th><th>Who</th><th>Policy</th><th>From</th><th>To</th><th>Why</th></tr></thead><tbody>'+
-      rows.map(function(r){return '<tr><td style="white-space:nowrap">'+xDate(r.at)+'</td><td>'+escH(r.by||'')+'</td><td><b>'+escH(r.label)+'</b></td><td class="xsmall">'+escH(xPolFmt(r.kind,r.old))+(r.was_default?' <span class="xwhy">(default)</span>':'')+'</td><td class="xsmall"><b>'+escH(xPolFmt(r.kind,r.new))+'</b></td><td>'+escH(r.reason||'')+'</td></tr>';}).join('')+'</tbody></table></div>'
-      :'<div class="xempty">No policy has been changed from this screen yet.</div>';
+    var rows=await api('/api/ipr/settings/history?limit=60');X_POL.hist=rows;xPolHist(false);
   }catch(e){hi.innerHTML='<div class="xempty">Change history did not load: '+escH(e.message)+'</div>';}
 }
 
