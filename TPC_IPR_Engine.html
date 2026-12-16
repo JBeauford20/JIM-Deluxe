@@ -257,6 +257,36 @@ body{background:var(--x-bg);}
 .xdwb textarea.xinput{width:100%;min-height:70px;resize:vertical;}
 @media (max-width:640px){.xtop{padding:12px 12px 0;}.xhd .right{margin-left:0;}}
 @media (max-width:640px){.xkv{grid-template-columns:1fr;}.x-hide-sm{display:none;}.x-show-sm{display:inline;}.xdata td.xreason{min-width:0!important;}.xwrap{padding:12px 12px 60px;}}
+
+/* ── xfx: motion layer (12/16): pill glide, switch squash, skeleton handoff, hold to confirm ── */
+.xglide-on{position:relative;}
+.xglide{position:absolute;left:0;top:0;width:0;height:0;border-radius:999px;background:var(--x-accent);pointer-events:none;z-index:0;opacity:0;}
+.xglide.go{transition:transform .32s cubic-bezier(.3,1.25,.45,1),width .32s cubic-bezier(.3,1.25,.45,1),height .2s ease,opacity .15s ease;}
+.xsubtabs>.xglide{background:var(--x-accent-tint);}
+.xglide-on .xtab,.xglide-on .xsubtab,.xglide-on .xgrp{position:relative;z-index:1;}
+.xglide-on .xtab.on{background:transparent;border-color:transparent;transition:color .2s ease;}
+.xglide-on .xsubtab.on{background:transparent;}
+input.xswitch,.form-switch .form-check-input{appearance:none;-webkit-appearance:none;width:34px;height:20px;min-width:34px;border-radius:999px;background:#c3ccd8;border:none;position:relative;cursor:pointer;margin:0;vertical-align:middle;background-image:none;transition:background-color .18s ease;float:none;}
+input.xswitch::before,.form-switch .form-check-input::before{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:999px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3);transition:left .26s cubic-bezier(.3,1.5,.5,1),width .14s ease;}
+input.xswitch:checked,.form-switch .form-check-input:checked{background-color:var(--x-accent);}
+input.xswitch:checked::before,.form-switch .form-check-input:checked::before{left:16px;}
+input.xswitch:active::before,.form-switch .form-check-input:active::before{width:22px;}
+input.xswitch:checked:active::before,.form-switch .form-check-input:checked:active::before{left:10px;}
+input.xswitch:focus-visible,.form-switch .form-check-input:focus-visible{outline:2px solid var(--x-focus);outline-offset:2px;}
+input.xswitch:disabled,.form-switch .form-check-input:disabled{opacity:.5;cursor:not-allowed;}
+.xswl{display:inline-flex;gap:8px;align-items:center;margin:0;font-size:13px;cursor:pointer;}
+.xskel{padding:14px 16px;text-align:left;}
+.xskel i{display:block;height:12px;border-radius:6px;margin:0 0 11px;background:linear-gradient(90deg,#e9eef4 25%,#f6f8fb 37%,#e9eef4 63%);background-size:400% 100%;animation:xskel 1.3s ease infinite;}
+.xskel i:nth-child(1){width:38%;height:14px;}.xskel i:nth-child(2){width:92%;}.xskel i:nth-child(3){width:84%;}.xskel i:nth-child(4){width:66%;margin-bottom:0;}
+@keyframes xskel{0%{background-position:100% 50%;}100%{background-position:0 50%;}}
+.xhand{animation:xhand .24s ease both;}
+@keyframes xhand{from{opacity:0;transform:translateY(4px);}to{opacity:1;transform:none;}}
+.xhold{position:relative;overflow:hidden;touch-action:manipulation;user-select:none;-webkit-user-select:none;}
+.xhold::after{content:"";position:absolute;inset:0;background:currentColor;opacity:.22;transform:scaleX(0);transform-origin:left center;pointer-events:none;}
+.xhold.xholding::after{transform:scaleX(1);transition:transform .9s linear;}
+.xholdtip{position:fixed;z-index:3000;background:#1f2937;color:#fff;font-size:12px;font-weight:600;padding:5px 9px;border-radius:6px;pointer-events:none;opacity:0;transform:translateY(4px);transition:opacity .15s ease,transform .15s ease;white-space:nowrap;}
+.xholdtip.on{opacity:1;transform:none;}
+@media (prefers-reduced-motion:reduce){.xglide.go,.xhand,.xskel i,input.xswitch::before,.form-switch .form-check-input::before{transition:none;animation:none;}}
 </style>
 </head>
 <body>
@@ -278,7 +308,7 @@ body{background:var(--x-bg);}
     <span class="xtag" id="xRunPill">No run yet</span>
     <div class="right">
       <button type="button" class="xbtn xbtn-s xbtn-sm" id="xNeedsBtn" onclick="xOpenNeeds()" title="Data problems and held lines the engine could not settle with approved rules">Needs a person<span class="xbadge zero" id="xNeedsBadge">0</span></button>
-      <label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" class="xtrace-tgl" onchange="xTrace(this.checked)">Engine trace</label>
+      <label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" class="xtrace-tgl xswitch" onchange="xTrace(this.checked)">Engine trace</label>
       <span class="xuser"><span id="nav-user"></span><span role="button" tabindex="0" onclick="openChangePw()">Change password</span><span role="button" tabindex="0" onclick="logout()">Sign out</span></span>
     </div>
   </div>
@@ -486,7 +516,7 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Runs</h2><span class="sub">Every engine run, newest first. Open one to view it on This Week. Discard test runs so the duplicate-run control stops counting them.</span>
-      <span class="act"><label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="hiAll" onchange="xLoadHist(true)">Show discarded</label></span></div>
+      <span class="act"><label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" class="xswitch" role="switch" id="hiAll" onchange="xLoadHist(true)">Show discarded</label></span></div>
     <div id="hiBody"><div class="xempty">Loading runs&hellip;</div></div>
     <div class="xnote">Released runs stay on record. A discarded run keeps its orders for the audit trail but no longer counts as inbound supply for a rerun of the same week (Sec 24 duplicate-run control).</div>
   </div>
@@ -550,7 +580,7 @@ body{background:var(--x-bg);}
   <div id="lbOpen"></div>
   <div class="xpanel">
     <div class="xph"><h2>In Limbo</h2><span class="sub">Orders that are written and waiting for sign-off. Each one shows when it was written and released. Times are Central.</span>
-      <span class="act"><label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="lbAll" onchange="xLoadLimbo()">Show signed-off orders</label>
+      <span class="act"><label class="xsmall xmuted" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" class="xswitch" role="switch" id="lbAll" onchange="xLoadLimbo()">Show signed-off orders</label>
       <button type="button" class="xbtn xbtn-s xbtn-sm" onclick="xLoadLimbo()"><i class="bi bi-arrow-clockwise"></i>Refresh</button></span></div>
     <div id="lbBody"><div class="xempty">Loading orders&hellip;</div></div>
     <div class="xnote" id="lbNote">An order leaves this list when every order reviewer has approved it. Sign-off is a record of the review: it does not hold a release or an email. Downloading here never changes the order.</div>
@@ -569,8 +599,8 @@ body{background:var(--x-bg);}
   <div class="xpanel">
     <div class="xph"><h2>Rough estimate of what these sliders would ship</h2><span class="sub" id="slEstSub">Fast estimate. Nothing is saved or ordered.</span>
       <span class="act">
-        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slLimit" checked onchange="xSlEstimate()"> Limit one-cart stores (West 15%, North and South 20%)</label>
-        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="slExempt" onchange="xSlEstimate()"> No limit for North and South</label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" class="xswitch" role="switch" id="slLimit" checked onchange="xSlEstimate()"> Limit one-cart stores (West 15%, North and South 20%)</label>
+        <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" class="xswitch" role="switch" id="slExempt" onchange="xSlEstimate()"> No limit for North and South</label>
       </span></div>
     <div id="slEst"><div class="xempty">Preparing the estimate&hellip;</div></div>
   </div>
@@ -584,7 +614,7 @@ body{background:var(--x-bg);}
 <div class="xwrap">
   <div class="xpanel">
     <div class="xph"><h2>Policies</h2><span class="sub">The rules the engine runs on. A change applies to the next engine run; runs already made are not changed.</span>
-      <span class="act"><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Leadership review 12/16: the settings the slider design runs on. Untick to see the other active policies."><input type="checkbox" id="polCore" checked onchange="xPolFind(document.getElementById('polFind').value)"> Slider design settings only</label><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Settings the slider design no longer uses. They still exist in the engine."><input type="checkbox" id="polRet" onchange="xPolFind(document.getElementById('polFind').value)"> Show retired</label><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
+      <span class="act"><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Leadership review 12/16: the settings the slider design runs on. Untick to see the other active policies."><input type="checkbox" class="xswitch" role="switch" id="polCore" checked onchange="xPolFind(document.getElementById('polFind').value)"> Slider design settings only</label><label class="xsmall" style="display:flex;gap:6px;align-items:center;margin:0" title="Settings the slider design no longer uses. They still exist in the engine."><input type="checkbox" class="xswitch" role="switch" id="polRet" onchange="xPolFind(document.getElementById('polFind').value)"> Show retired</label><input type="search" class="xinput" id="polFind" style="width:230px" placeholder="Search policy number or word" aria-label="Search policies by number or word" oninput="xPolFind(this.value)"><span class="xsrc">ipr_settings</span></span></div>
     <div id="polBody"><div class="xempty">Loading policies&hellip;</div></div>
   </div>
   <div class="xpanel">
@@ -610,7 +640,7 @@ body{background:var(--x-bg);}
 <!-- shared evidence / cart drawer -->
 <div id="xOv" hidden onclick="xCloseDw()"></div>
 <aside id="xDw" role="dialog" aria-modal="true" aria-labelledby="xDwT" aria-hidden="true">
-  <div class="xdwh"><h3 id="xDwT">Details</h3><label class="xsmall xmuted" style="margin-left:auto;display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" class="xtrace-tgl" onchange="xTrace(this.checked)">Engine trace</label><button class="xx" style="margin-left:4px" id="xDwX" aria-label="Close" onclick="xCloseDw()">&times;</button></div>
+  <div class="xdwh"><h3 id="xDwT">Details</h3><label class="xsmall xmuted" style="margin-left:auto;display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" class="xtrace-tgl xswitch" onchange="xTrace(this.checked)">Engine trace</label><button class="xx" style="margin-left:4px" id="xDwX" aria-label="Close" onclick="xCloseDw()">&times;</button></div>
   <div class="xdwb" id="xDwB"></div>
 </aside>
 
@@ -5552,7 +5582,7 @@ function xPolNumIn(key,sub,val,kind,dis,s){
 }
 function xPolCtl(s,dis){
   var k=s.kind,v=s.value,key=s.key,ch='onchange="xPolDirty(\''+escH(key)+'\')"';
-  if(k==='bool')return '<select class="xinput" data-pol="'+escH(key)+'" '+ch+(dis?' disabled':'')+' aria-label="'+escH(s.label)+'"><option value="true"'+(v?' selected':'')+'>On</option><option value="false"'+(!v?' selected':'')+'>Off</option></select>';
+  if(k==='bool')return '<label class="xswl"><input type="checkbox" class="xswitch" role="switch" data-pol="'+escH(key)+'" value="'+(v?'true':'false')+'"'+(v?' checked':'')+(dis?' disabled':'')+' aria-label="'+escH(s.label)+'" onchange="this.value=this.checked?\'true\':\'false\';this.nextElementSibling.textContent=this.checked?\'On\':\'Off\';xPolDirty(\''+escH(key)+'\')"><span>'+(v?'On':'Off')+'</span></label>';
   if(k==='choice')return '<select class="xinput" data-pol="'+escH(key)+'" '+ch+(dis?' disabled':'')+' aria-label="'+escH(s.label)+'">'+(s.choices||[]).map(function(c){return '<option value="'+escH(c)+'"'+(c===v?' selected':'')+'>'+escH((s.choice_labels||{})[c]||c)+'</option>';}).join('')+'</select>';
   if(k==='list')return '<input type="text" class="xinput" style="width:100%;max-width:420px" data-pol="'+escH(key)+'" value="'+escH((v||[]).join(', '))+'"'+(dis?' disabled':'')+' aria-label="'+escH(s.label)+'" oninput="xPolDirty(\''+escH(key)+'\')">';
   if(/^(grade|map)_/.test(k)){
@@ -6595,5 +6625,90 @@ var _xGoSl=xGo;xGo=function(n){
 window.addEventListener('beforeunload',function(e){if(X_SL.d&&X_SL.d.can_edit&&xSlDirty()){e.preventDefault();e.returnValue='';}});
 </script>
 
+
+<script>
+/* xfx: motion layer (12/16). No behaviour change except hold-to-confirm on the buttons listed in X_HOLD. */
+(function(){
+  /* pill glide */
+  function glide(c){
+    var g=c.querySelector(':scope>.xglide');
+    if(!g){g=document.createElement('span');g.className='xglide';g.setAttribute('aria-hidden','true');c.insertBefore(g,c.firstChild);c.classList.add('xglide-on');}
+    var on=c.querySelector('.xtab.on,.xsubtab.on');
+    if(!on||!on.offsetParent){g.style.opacity=0;g.classList.remove('go');return;}
+    var r=on.getBoundingClientRect(),p=c.getBoundingClientRect();
+    g.style.transform='translate('+(r.left-p.left+c.scrollLeft)+'px,'+(r.top-p.top+c.scrollTop)+'px)';
+    g.style.width=r.width+'px';g.style.height=r.height+'px';g.style.borderRadius=getComputedStyle(on).borderRadius;g.style.opacity=1;
+    if(!g.classList.contains('go'))requestAnimationFrame(function(){g.classList.add('go');});
+  }
+  function glideWatch(c){
+    if(c._xg)return;c._xg=1;
+    var t=null,run=function(){if(t)return;t=requestAnimationFrame(function(){t=null;glide(c);});};
+    new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var n=ms[i].target;if(n.classList&&n.classList.contains('xglide'))continue;run();return;}})
+      .observe(c,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});
+    if(window.ResizeObserver)new ResizeObserver(run).observe(c);
+    window.addEventListener('resize',run);run();
+  }
+  function glideAll(){document.querySelectorAll('.xtabs,.xsubtabs').forEach(glideWatch);}
+  /* skeleton handoff */
+  function skel(n){
+    if(n._xs||!/^\s*Loading/.test(n.textContent||''))return;n._xs=1;
+    var label=(n.textContent||'Loading').trim();
+    n.classList.add('xskel');n.setAttribute('role','status');n.setAttribute('aria-label',label);
+    n.innerHTML='<i></i><i></i><i></i><i></i>';
+  }
+  function skelScan(root){
+    if(root.nodeType!==1)return;
+    if(root.classList.contains('xempty'))skel(root);
+    else if(root.firstElementChild)root.querySelectorAll('.xempty').forEach(skel);
+  }
+  function hadSkel(list){for(var i=0;i<list.length;i++){var n=list[i];if(n.nodeType===1&&(n.classList.contains('xskel')||(n.firstElementChild&&n.querySelector('.xskel'))))return true;}return false;}
+  /* hold to confirm */
+  var X_HOLD='#gb,#fb,#twRelGo,button[onclick^="xRun("],button[onclick^="approveAll("],button[onclick*="Approve("],button[onclick^="xSlReset(true)"],[data-hold]',HOLD_MS=900,tip=null,tipT=null;
+  function hel(t){return t&&t.closest?t.closest(X_HOLD):null;}
+  function showTip(el){
+    if(!tip){tip=document.createElement('div');tip.className='xholdtip';tip.setAttribute('role','status');document.body.appendChild(tip);}
+    tip.textContent='Hold to confirm';var r=el.getBoundingClientRect();
+    tip.style.left=Math.max(6,r.left+r.width/2-52)+'px';tip.style.top=Math.max(6,r.top-32)+'px';tip.classList.add('on');
+    clearTimeout(tipT);tipT=setTimeout(function(){tip.classList.remove('on');},1400);
+  }
+  function hStart(el){
+    if(!el||el.disabled||el._ht)return;
+    el.classList.add('xhold');void el.offsetWidth;el.classList.add('xholding');
+    el._ht=setTimeout(function(){
+      el._ht=null;el.classList.remove('xholding');el._ok=true;window._xHeld=true;
+      try{el.click();}finally{window._xHeld=false;el._ok=false;}
+    },HOLD_MS);
+  }
+  function hStop(el,hint){
+    if(!el||!el._ht)return;clearTimeout(el._ht);el._ht=null;el.classList.remove('xholding');if(hint)showTip(el);
+  }
+  document.addEventListener('pointerdown',function(e){if(e.button)return;hStart(hel(e.target));},true);
+  ['pointerup','pointercancel'].forEach(function(ev){document.addEventListener(ev,function(e){hStop(hel(e.target),ev==='pointerup');},true);});
+  document.addEventListener('pointerout',function(e){var el=hel(e.target);if(el&&!el.contains(e.relatedTarget))hStop(el,false);},true);
+  document.addEventListener('keydown',function(e){if((e.key===' '||e.key==='Enter')&&!e.repeat){var el=hel(e.target);if(el){e.preventDefault();hStart(el);}}},true);
+  document.addEventListener('keyup',function(e){if(e.key===' '||e.key==='Enter'){var el=hel(e.target);if(el){e.preventDefault();hStop(el,true);}}},true);
+  document.addEventListener('click',function(e){var el=hel(e.target);if(el&&!el._ok){e.preventDefault();e.stopPropagation();}},true);
+  document.addEventListener('contextmenu',function(e){var el=hel(e.target);if(el&&el._ht)e.preventDefault();},true);
+  var _confirm=window.confirm;
+  window.confirm=function(m){return window._xHeld?true:_confirm.call(window,m);};   /* the hold is the confirmation */
+  function boot(){
+    glideAll();skelScan(document.body);
+    new MutationObserver(function(ms){
+      for(var i=0;i<ms.length;i++){
+        var m=ms[i];if(!m.addedNodes.length)continue;
+        var was=m.removedNodes.length&&hadSkel(m.removedNodes);
+        for(var j=0;j<m.addedNodes.length;j++){
+          var n=m.addedNodes[j];if(n.nodeType!==1)continue;
+          skelScan(n);
+          if(was&&!n.classList.contains('xskel'))n.classList.add('xhand');
+          if(n.classList.contains('xsubtabs')||n.classList.contains('xtabs'))glideWatch(n);
+          else if(n.firstElementChild)n.querySelectorAll('.xtabs,.xsubtabs').forEach(glideWatch);
+        }
+      }
+    }).observe(document.body,{subtree:true,childList:true});
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+})();
+</script>
 </body>
 </html>
