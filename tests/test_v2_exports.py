@@ -284,3 +284,50 @@ def test_print_setup_landscape_one_page():
     assert wb2.worksheets[0].page_setup.fitToHeight == 1
     assert wb2["long"].page_setup.fitToHeight == 0
     assert wb2["long"].print_title_rows in ("1:1", "$1:$1")
+
+
+def _bulba_model(units=(21, 21, 21), sku=X.BULBASAUR_SKU, line="LB"):
+    carts = [{"id": "b1", "order_id": "o1", "store_id": 903, "cart_number": 1, "config_code": "CC1"}]
+    shelves = [{"cart_id": "b1", "shelf_position": p, "sku_id": sku, "profile_id": "box17",
+                "kit_type": None, "tray_count": u // 3, "unit_count": u, "availability_line_id": line}
+               for p, u in enumerate(units, 1)]
+    return {"run": {"id": "r", "batch_id": "b", "shipping_week": date(2026, 12, 21)},
+            "orders": [{"id": "o1", "store_id": 903, "status": "approved", "cart_count": 1}],
+            "carts": carts, "shelves": shelves, "loads": [], "assignments": []}
+
+
+def _bulba_ref():
+    ref = _ref()
+    ref["skus"][X.BULBASAUR_SKU] = {"sku_id": X.BULBASAUR_SKU, "description": "PW Rare Collectors 17cm",
+                                    "ipr_family": "17cm Rare Collector"}
+    ref["avail"]["LB"] = {"plant_id": "1001312", "code_level": "1M", "hard_good_type": "grower_pot",
+                          "sku_id": X.BULBASAUR_SKU}
+    ref["avail"]["LO"] = {"plant_id": "1009999", "code_level": "1M", "hard_good_type": "grower_pot",
+                          "sku_id": X.BULBASAUR_SKU}
+    return ref
+
+
+def test_full_bulbasaur_cart_gets_signage():
+    rows, _, notes = X.pack_plan_rows(_bulba_model(), _bulba_ref())
+    assert rows and all(r["Upgrade"] == X.BULBASAUR_SIGNAGE for r in rows)
+    assert notes["bulbasaur_signage_carts"] == 1
+    wb, rep = X.build_pack_plan(_bulba_model(), _bulba_ref())
+    col = X.PP_SHEET_HEADERS.index("Upgrade") + 1
+    assert wb["Sheet"].cell(2, col).value == X.BULBASAUR_SIGNAGE
+    assert rep["bulbasaur_signage_carts"] == 1
+
+
+def test_partial_or_mixed_bulbasaur_cart_gets_no_signage():
+    ref = _bulba_ref()
+    # two shelves only (42 units)
+    rows, _, _ = X.pack_plan_rows(_bulba_model(units=(21, 21)), ref)
+    assert all(r["Upgrade"] is None for r in rows)
+    # 63 units of the Rare Collector SKU but another variety
+    rows, _, _ = X.pack_plan_rows(_bulba_model(line="LO"), ref)
+    assert all(r["Upgrade"] is None for r in rows)
+    # 3 Bulbasaur shelves plus a Littles shelf
+    m = _bulba_model()
+    m["shelves"].append({"cart_id": "b1", "shelf_position": 4, "sku_id": 2, "profile_id": "littles",
+                         "kit_type": None, "tray_count": 7, "unit_count": 84, "availability_line_id": "L3"})
+    rows, _, _ = X.pack_plan_rows(m, ref)
+    assert all(r["Upgrade"] is None for r in rows)

@@ -678,6 +678,29 @@ def _routing_index(model: dict):
     return route_of
 
 
+# A cart that is 100% Monstera Bulbasaur 17cm (3 shelves x 21 = 63 units) ships with the
+# Bulbasaur signage (Josh 12/17). Every row of that cart says so in the Upgrade column.
+BULBASAUR_SKU = 1015519882
+BULBASAUR_CODES = {"1001312", "3000668", "3000696"}   # everyday, ceramic kit, jute kit
+BULBASAUR_CART_UNITS = 63
+BULBASAUR_SIGNAGE = "Bulbasaur signage"
+
+
+def bulbasaur_cart(per_layer: dict, K: int) -> bool:
+    """True when every shelf of the cart is Bulbasaur (SKU and, where known, Aster code)
+    and the cart holds the full 63 units. per_layer is summed over the K identical carts."""
+    if not per_layer or not K:
+        return False
+    units = 0
+    for (pos, sku_id), L in per_layer.items():
+        if int(sku_id) != BULBASAUR_SKU:
+            return False
+        if any(code is not None and str(code) not in BULBASAUR_CODES for code in L["aster"]):
+            return False
+        units += L["units"]
+    return units == BULBASAUR_CART_UNITS * K
+
+
 def pack_plan_rows(model: dict, ref: dict):
     """Rows for the 'Sheet' tab + per-(route, config) layouts. One row per tray-variety:
     KitQuantity carts each carry Trays/Eaches of AsterCode on Layer; Total Used = D*P.
@@ -726,6 +749,9 @@ def pack_plan_rows(model: dict, ref: dict):
                 line = avail.get(str(s.get("availability_line_id"))) if s.get("availability_line_id") else None
                 code = str(line["plant_id"]) if line and line.get("plant_id") else None
                 L["aster"][code] += int(s["unit_count"] or 0)
+        upgrade = BULBASAUR_SIGNAGE if bulbasaur_cart(per_layer, K) else None
+        if upgrade:
+            notes["bulbasaur_signage_carts"] += K
         item_tot = defaultdict(lambda: [0, 0])   # (layer, item_desc) -> per-cart trays, units
         for (pos, sku_id), L in per_layer.items():
             idesc = item_description(skus.get(sku_id))
@@ -768,7 +794,7 @@ def pack_plan_rows(model: dict, ref: dict):
                     notes["rows_without_aster_code"] += 1
                 rows.append({
                     "ShipDate": ship, "Route": route, "KitDescription": lab, "KitQuantity": kq,
-                    "Variation": variation, "Layer": pos, "Upgrade": None, "Notes": note,
+                    "Variation": variation, "Layer": pos, "Upgrade": upgrade, "Notes": note,
                     "ItemDescription": idesc, "ItemTrays": int(round(it)), "ItemEaches": int(round(ie)),
                     "ItemCustomerDescription": sk.get("description") or "", "SKU": str(sku_id),
                     "AsterCode": code, "Trays": trays, "Eaches": eaches, "Total Used": kq * eaches,
@@ -955,6 +981,7 @@ def build_pack_plan(model: dict, ref: dict, rows=None):
         "routes": sorted({r["Route"] for r in rows}), "unrouted_rows": sum(r["Route"] == UNROUTED for r in rows),
         "mix_rows": notes["mix_rows"], "rows_without_aster_code": notes["rows_without_aster_code"],
         "handling_tag_rows": notes["handling_tag_rows"],
+        "bulbasaur_signage_carts": notes["bulbasaur_signage_carts"],
         "flex_rows": notes["flex_rows"],
         "base_builds": len(base["bases"]) if base else None,
         "flex_variants_max": base["flex_variants_max"] if base else None,
